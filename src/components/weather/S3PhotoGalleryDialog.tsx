@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { X, Images } from 'lucide-react';
 import { fetchDiseaseImages } from '../../services/diseaseImageService';
 
@@ -39,7 +40,7 @@ export const S3PhotoGalleryDialog: React.FC<S3PhotoGalleryDialogProps> = ({
     };
   }, [diseaseName]);
 
-  return (
+  return createPortal(
     <>
       <div
         style={{
@@ -47,7 +48,8 @@ export const S3PhotoGalleryDialog: React.FC<S3PhotoGalleryDialogProps> = ({
           inset: 0,
           backgroundColor: 'rgba(0, 0, 0, 0.55)',
           backdropFilter: 'blur(3px)',
-          zIndex: 3500,
+          WebkitBackdropFilter: 'blur(3px)',
+          zIndex: 10000,
           display: 'flex',
           alignItems: 'flex-end',
           justifyContent: 'center',
@@ -62,12 +64,13 @@ export const S3PhotoGalleryDialog: React.FC<S3PhotoGalleryDialogProps> = ({
             backgroundColor: '#FFFFFF',
             borderTopLeftRadius: 24,
             borderTopRightRadius: 24,
-            padding: '20px 20px 24px 20px',
+            padding: '20px 20px calc(24px + env(safe-area-inset-bottom, 0px)) 20px',
             boxShadow: '0 -4px 24px rgba(0, 0, 0, 0.25)',
             display: 'flex',
             flexDirection: 'column',
-            maxHeight: '80vh',
-            animation: 'slideUp 0.25s ease-out'
+            maxHeight: 'calc(85dvh - env(safe-area-inset-bottom, 0px))',
+            animation: 'slideUp 0.25s ease-out',
+            boxSizing: 'border-box'
           }}
           onClick={(e) => e.stopPropagation()}
         >
@@ -229,7 +232,7 @@ export const S3PhotoGalleryDialog: React.FC<S3PhotoGalleryDialogProps> = ({
             position: 'fixed',
             inset: 0,
             backgroundColor: 'rgba(0, 0, 0, 0.9)',
-            zIndex: 4000,
+            zIndex: 10001,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -271,6 +274,7 @@ export const S3PhotoGalleryDialog: React.FC<S3PhotoGalleryDialogProps> = ({
           />
         </div>
       )}
-    </>
+    </>,
+    document.body
   );
 };

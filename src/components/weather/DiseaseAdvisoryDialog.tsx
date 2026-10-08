@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   Droplet,
@@ -37,35 +38,39 @@ export const DiseaseAdvisoryDialog: React.FC<DiseaseAdvisoryDialogProps> = ({
 
   return (
     <>
-      <div
-        style={{
-          position: 'fixed',
-          inset: 0,
-          backgroundColor: 'rgba(15, 23, 42, 0.6)',
-          backdropFilter: 'blur(4px)',
-          zIndex: 3000,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: 16
-        }}
-        onClick={onDismiss}
-      >
+      {createPortal(
         <div
           style={{
-            width: '100%',
-            maxWidth: 480,
-            maxHeight: '88vh',
-            backgroundColor: '#FFFFFF',
-            borderRadius: 24,
-            padding: 20,
-            boxShadow: '0 20px 40px rgba(0, 0, 0, 0.25)',
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.6)',
+            backdropFilter: 'blur(4px)',
+            WebkitBackdropFilter: 'blur(4px)',
+            zIndex: 9999,
             display: 'flex',
-            flexDirection: 'column',
-            overflow: 'hidden'
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 'calc(16px + env(safe-area-inset-top, 0px)) 16px calc(24px + env(safe-area-inset-bottom, 0px)) 16px',
+            boxSizing: 'border-box'
           }}
-          onClick={(e) => e.stopPropagation()}
+          onClick={onDismiss}
         >
+          <div
+            style={{
+              width: '100%',
+              maxWidth: 440,
+              maxHeight: 'calc(100dvh - 32px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px))',
+              backgroundColor: '#FFFFFF',
+              borderRadius: 24,
+              padding: '20px 20px 18px 20px',
+              boxShadow: '0 20px 40px rgba(0, 0, 0, 0.25)',
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+              boxSizing: 'border-box'
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
           {/* Header Row */}
           <div
             style={{
@@ -122,7 +127,9 @@ export const DiseaseAdvisoryDialog: React.FC<DiseaseAdvisoryDialogProps> = ({
           <div
             style={{
               flex: 1,
+              minHeight: 0,
               overflowY: 'auto',
+              WebkitOverflowScrolling: 'touch',
               display: 'flex',
               flexDirection: 'column',
               gap: 12,
@@ -219,8 +226,9 @@ export const DiseaseAdvisoryDialog: React.FC<DiseaseAdvisoryDialogProps> = ({
           </div>
 
           {/* Action Button: View Photo Gallery */}
-          <div style={{ marginTop: 14 }}>
+          <div style={{ marginTop: 14, flexShrink: 0, width: '100%' }}>
             <button
+              type="button"
               onClick={() => setShowGallery(true)}
               style={{
                 width: '100%',
@@ -244,7 +252,9 @@ export const DiseaseAdvisoryDialog: React.FC<DiseaseAdvisoryDialogProps> = ({
             </button>
           </div>
         </div>
-      </div>
+      </div>,
+      document.body
+    )}
 
       {showGallery && (
         <S3PhotoGalleryDialog

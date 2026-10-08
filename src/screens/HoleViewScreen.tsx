@@ -355,7 +355,7 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
   useEffect(() => {
     setSelectedMowingSectionId(null);
 
-    if (activeLayer !== 'LANDSCAPE' || !selectedHoleId || kmlPolygons.size === 0) {
+    if (activeLayer !== 'LANDSCAPE' || !selectedHoleId) {
       setMowingBySection(new Map());
       setMowingResultReady(false);
       setIsLoadingMowing(false);
@@ -366,8 +366,19 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
     setIsLoadingMowing(true);
     setMowingResultReady(false);
 
-    const sectionIds = Array.from(kmlPolygons.keys()).sort((a, b) => a - b);
-    fetchMowingDirectionsSectionWise(selectedHoleId, sectionIds, landscapeSelectedDate)
+    // Section IDs from KML polygons and rawSections
+    const kmlSecIds = Array.from(kmlPolygons.keys());
+    const rawSecIds = rawSections.map(s => s.id);
+    const combinedIds = Array.from(new Set([...kmlSecIds, ...rawSecIds])).sort((a, b) => a - b);
+
+    if (combinedIds.length === 0) {
+      setMowingBySection(new Map());
+      setMowingResultReady(true);
+      setIsLoadingMowing(false);
+      return;
+    }
+
+    fetchMowingDirectionsSectionWise(selectedHoleId, combinedIds, landscapeSelectedDate)
       .then((bySec) => {
         if (!isMounted) return;
         setMowingBySection(bySec);
@@ -385,7 +396,7 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [activeLayer, selectedHoleId, kmlPolygons, landscapeSelectedDate]);
+  }, [activeLayer, selectedHoleId, kmlPolygons, rawSections, landscapeSelectedDate]);
 
   // Compute stripe layers per section using MowingPatternResolver (with Tee fallback)
   const stripeAxesBySection = useMemo<Map<number, number[]>>(() => {
@@ -404,7 +415,7 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
     return layersForSections(sectionInputs);
   }, [mowingResultReady, activeLayer, kmlPolygons, mowingBySection, rawSections]);
 
-  // Compute bottom mowing cards data (matching Android MowingSectionData)
+  // Compute bottom mowing cards data (matching Android DynamicHoleView.kt lines 132-143)
   interface MowingSectionCardData {
     sectionId: number;
     title: string;
@@ -414,73 +425,28 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
   }
 
   const mowingCards = useMemo<MowingSectionCardData[]>(() => {
-    if (activeLayer !== 'LANDSCAPE') return [];
+    if (activeLayer !== 'LANDSCAPE' || mowingBySection.size === 0) return [];
 
-    // The standard golf sections: Approach, Fairway, Tee, Green (matching Android)
-    const standardSections = [
-      { id: 1, name: 'Approach' },
-      { id: 3, name: 'Fairway' },
-      { id: 2, name: 'Tee' },
-      { id: 4, name: 'Green' }
-    ];
+    // Directly maps over mowingBySection entries from API (no hardcoded fallback cards)
+    return Array.from(mowingBySection.entries())
+      .sort(([a], [b]) => a - b)
+      .filter(([_, details]) => details && details.length > 0)
+      .map(([sectionId, details]) => {
+        const first = details[0];
+        const rawSec = rawSections.find(s => s.id === sectionId);
+        const title = first.section || rawSec?.description || `Section ${sectionId}`;
+        const directions = details
+          .map(d => (d.mowingDirection || '').replace(/\s+to\s+/i, ' - '))
+          .filter(Boolean);
 
-    const cards: MowingSectionCardData[] = standardSections.map((sec) => {
-      // Find matching rawSection for this hole if present
-      const rawMatch = rawSections.find(s =>
-        (s.description || '').toLowerCase().includes(sec.name.toLowerCase())
-      );
-      const actualSecId = rawMatch ? rawMatch.id : sec.id;
-
-      // Look up details by actualSecId, sec.id, or matching section description
-      let details = mowingBySection.get(actualSecId) || mowingBySection.get(sec.id);
-      if (!details || details.length === 0) {
-        for (const [_, list] of mowingBySection.entries()) {
-          const match = list.find(d =>
-            (d.section || '').toLowerCase().includes(sec.name.toLowerCase())
-          );
-          if (match) {
-            details = list;
-            break;
-          }
-        }
-      }
-
-      const hasData = Boolean(details && details.length > 0);
-      const directions = hasData && details
-        ? details.map(d => (d.mowingDirection || '-').replace(/\s+to\s+/i, ' - '))
-        : ['-'];
-      const cardDate = hasData && details && details[0].mowingDate
-        ? formatMowingDate(details[0].mowingDate)
-        : formatMowingDate(landscapeSelectedDate);
-
-      return {
-        sectionId: actualSecId,
-        title: sec.name,
-        directions,
-        date: cardDate,
-        isSelected: selectedMowingSectionId === actualSecId
-      };
-    });
-
-    // Also include any other sections from mowingBySection that are not in standard 4
-    mowingBySection.forEach((details, secId) => {
-      const first = details[0];
-      const title = first?.section || rawSections.find(s => s.id === secId)?.description || `Section ${secId}`;
-      const isAlreadyIncluded = cards.some(c =>
-        c.title.toLowerCase() === title.toLowerCase() || c.sectionId === secId
-      );
-      if (!isAlreadyIncluded && details.length > 0) {
-        cards.push({
-          sectionId: secId,
+        return {
+          sectionId,
           title,
-          directions: details.map(d => (d.mowingDirection || '-').replace(/\s+to\s+/i, ' - ')),
-          date: formatMowingDate(first?.mowingDate || landscapeSelectedDate),
-          isSelected: selectedMowingSectionId === secId
-        });
-      }
-    });
-
-    return cards;
+          directions: directions.length > 0 ? directions : ['-'],
+          date: formatMowingDate(first.mowingDate || landscapeSelectedDate),
+          isSelected: selectedMowingSectionId === sectionId
+        };
+      });
   }, [activeLayer, mowingBySection, selectedMowingSectionId, rawSections, landscapeSelectedDate, formatMowingDate]);
 
   // Native GroundOverlays for mowing stripe patterns (LANDSCAPE layer)
@@ -968,9 +934,9 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
           )}
         </div>
 
-        {/* Row 2: Date Filter Dropdown Above (Visible when Satellite Analysis Layer is Active) */}
+        {/* Row 2: Date Filter Dropdown Above (Visible when Satellite Analysis Layer is Active; paddingRight matches Row 1 to keep it till the section) */}
         {activeLayer !== 'SATELLITE' && activeLayer !== 'LANDSCAPE' && (
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', paddingRight: 94 }}>
             <div style={{ flex: 1, position: 'relative' }}>
               <select
                 value={selectedDate}

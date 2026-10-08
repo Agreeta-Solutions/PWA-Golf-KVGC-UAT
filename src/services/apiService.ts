@@ -578,8 +578,8 @@ export async function fetchNotificationsApi(): Promise<NotificationItem[]> {
 }
 
 /**
- * Fetches mowing directions for a hole and optional section on a specific date.
- * Directly calls GET api/Mowing?holeId=...&sectionId=...&mowingDate=...
+ * Fetches mowing directions for a hole and section on a specific date.
+ * Matches Android TaskApiService.kt: @GET("api/Mowing/") query holeId, sectionId, mowingDate.
  */
 export async function fetchMowingDirections(
   holeId: number,
@@ -588,17 +588,40 @@ export async function fetchMowingDirections(
 ): Promise<MowingDirectionDetail[]> {
   try {
     const authHeader = getAuthHeader();
-    const secParam = sectionId !== undefined && sectionId !== null ? sectionId : 'null';
     const dateParam = mowingDate || new Date().toISOString().split('T')[0];
-    const url = `${BASE_URL}/Mowing?holeId=${holeId}&sectionId=${secParam}&mowingDate=${encodeURIComponent(dateParam)}`;
 
-    const response = await axios.get<any>(url, {
-      headers: {
-        'Authorization': authHeader
+    const params: Record<string, string | number> = {
+      holeId,
+      mowingDate: dateParam
+    };
+    if (sectionId !== undefined && sectionId !== null) {
+      params.sectionId = sectionId;
+    }
+
+    const queryString = Object.entries(params)
+      .map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`)
+      .join('&');
+
+    // Matches Android Retrofit @GET("api/Mowing/") with fallback to /Mowing
+    const urlWithSlash = `${BASE_URL}/Mowing/?${queryString}`;
+    let response: any;
+    try {
+      response = await axios.get<any>(urlWithSlash, {
+        headers: { 'Authorization': authHeader },
+        timeout: 8000
+      });
+    } catch (err: any) {
+      if (err?.response?.status === 404 || err?.response?.status === 405) {
+        response = await axios.get<any>(`${BASE_URL}/Mowing?${queryString}`, {
+          headers: { 'Authorization': authHeader },
+          timeout: 8000
+        });
+      } else {
+        throw err;
       }
-    });
+    }
 
-    const body = response.data;
+    const body = response?.data;
     if (!body) return [];
 
     const isSuccess = body.status === 1 || body.Status === 1;
@@ -613,13 +636,15 @@ export async function fetchMowingDirections(
         (Array.isArray(rawData) ? rawData : []);
 
       if (Array.isArray(rawList)) {
-        return rawList.map((d: any) => ({
-          mowingDate: d.mowingDate || d.MowingDate || '',
-          hole: d.hole || d.Hole || '',
-          section: d.section || d.Section || '',
-          mowingType: d.mowingType || d.MowingType || '',
-          mowingDirection: d.mowingDirection || d.MowingDirection || ''
-        }));
+        return rawList
+          .filter((d: any) => d && (d.mowingDirection || d.MowingDirection))
+          .map((d: any) => ({
+            mowingDate: d.mowingDate || d.MowingDate || '',
+            hole: d.hole || d.Hole || '',
+            section: d.section || d.Section || '',
+            mowingType: d.mowingType || d.MowingType || '',
+            mowingDirection: d.mowingDirection || d.MowingDirection || ''
+          }));
       }
     }
     return [];
@@ -639,47 +664,31 @@ export async function fetchMowingDirectionsSectionWise(
   date: string
 ): Promise<Map<number, MowingDirectionDetail[]>> {
   const bySection = new Map<number, MowingDirectionDetail[]>();
+  const distinctIds = Array.from(new Set(sectionIds)).filter(id => id != null && !isNaN(id));
 
-  // 1. Hole-level mowing query (sectionId = null) to catch hole-wide directions
-  try {
-    const holeLevelDetails = await fetchMowingDirections(holeId, null, date);
-    if (holeLevelDetails && holeLevelDetails.length > 0) {
-      holeLevelDetails.forEach((detail) => {
-        const secName = (detail.section || '').toLowerCase().trim();
-        let secId: number | null = null;
-        if (secName.includes('approach')) secId = 1;
-        else if (secName.includes('tee')) secId = 2;
-        else if (secName.includes('fairway')) secId = 3;
-        else if (secName.includes('green')) secId = 4;
-        else if (secName.includes('rough')) secId = 5;
-
-        if (secId !== null) {
-          const list = bySection.get(secId) || [];
-          list.push(detail);
-          bySection.set(secId, list);
-        }
-      });
-    }
-  } catch (e) {
-    // continue
+  if (distinctIds.length === 0) {
+    return bySection;
   }
 
-  // 2. Query distinct section IDs directly
-  const distinctIds = Array.from(new Set(sectionIds));
-  if (distinctIds.length > 0) {
-    const results = await Promise.all(
-      distinctIds.map(async (secId) => {
+  // Exactly matching Android TaskViewModel.kt:
+  // sectionIds.distinct().map { secId -> async { getMowingDirections(holeId, secId, date) } }
+  // .filter { (_, details) -> details.isNotEmpty() }.toMap()
+  const results = await Promise.all(
+    distinctIds.map(async (secId) => {
+      try {
         const details = await fetchMowingDirections(holeId, secId, date);
         return { secId, details };
-      })
-    );
-
-    results.forEach(({ secId, details }) => {
-      if (details.length > 0) {
-        bySection.set(secId, details);
+      } catch (e) {
+        return { secId, details: [] };
       }
-    });
-  }
+    })
+  );
+
+  results.forEach(({ secId, details }) => {
+    if (details && details.length > 0) {
+      bySection.set(secId, details);
+    }
+  });
 
   return bySection;
 }

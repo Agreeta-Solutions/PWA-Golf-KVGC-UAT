@@ -143,15 +143,19 @@ export const AISummaryScreen: React.FC = () => {
   return (
     <div
       style={{
-        padding: '16px',
+        paddingTop: 'calc(14px + env(safe-area-inset-top, 0px))',
+        paddingLeft: '16px',
+        paddingRight: '16px',
+        paddingBottom: 'calc(24px + env(safe-area-inset-bottom, 0px))',
         height: '100%',
         overflowY: 'auto',
+        WebkitOverflowScrolling: 'touch',
         display: 'flex',
         flexDirection: 'column',
         backgroundColor: '#F5F7F5'
       }}
     >
-      {/* Top Title: Weather Insights */}
+      {/* Top Title: Switches dynamically between Weather Insights and Pest & Disease Forecast */}
       <h1
         style={{
           margin: '0 0 16px 0',
@@ -161,7 +165,7 @@ export const AISummaryScreen: React.FC = () => {
           letterSpacing: '-0.3px'
         }}
       >
-        Weather Insights
+        {selectedOption === 'Weather' ? 'Weather Insights' : 'Pest & Disease Forecast'}
       </h1>
 
       {/* Two-Segment Slide Bar / Pill Toggle matching Android WeatherInsightsToggle */}
