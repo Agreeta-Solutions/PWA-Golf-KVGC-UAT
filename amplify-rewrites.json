@@ -1,7 +1,7 @@
 [
   {
     "source": "/api/<*>",
-    "target": "https://rzlawzbiq7el6j727rfy37gvlm0upokz.lambda-url.ap-south-1.on.aws/api/<*>",
+    "target": "https://bcikwvsxjvlhja3xxngtupwmra0qdqim.lambda-url.ap-south-1.on.aws/api/<*>",
     "status": "200",
     "condition": null
   },

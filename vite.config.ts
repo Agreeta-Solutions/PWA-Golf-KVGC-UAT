@@ -404,8 +404,10 @@ export default defineConfig(({ mode }) => {
       diseaseImagesPlugin(env.S3_ACCESS_KEY_ID, env.S3_SECRET_ACCESS_KEY),
       dynamicApiProxyPlugin(apiTarget),
       VitePWA({
+        // Manifest icons are already precached by globPatterns; adding them again creates duplicate
+        // precache entries, which stops the service worker from installing.
+        includeManifestIcons: false,
         registerType: 'autoUpdate',
-        includeAssets: ['favicon.ico', 'assets/logo.svg', 'assets/login_bg_full.png', 'assets/img_layer_satellite.png', 'assets/img_layer_moisture.png'],
         manifest: {
           name: 'GroundSense Golf Course Management',
           short_name: 'GroundSense',
