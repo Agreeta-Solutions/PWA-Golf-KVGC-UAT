@@ -13,14 +13,11 @@
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1146.0",
     "@react-google-maps/api": "^2.20.8",
-    "@turf/turf": "^7.4.0",
     "axios": "^1.19.0",
-    "firebase": "^12.18.0",
     "lucide-react": "^1.30.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "workbox-window": "^7.4.1",
-    "zod": "^4.5.4"
+    "workbox-window": "^7.4.1"
   },
   "devDependencies": {
     "@types/node": "^24.13.3",

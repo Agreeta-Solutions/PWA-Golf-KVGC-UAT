@@ -28,7 +28,7 @@ import {
 } from 'lucide-react';
 import { TopHeader } from '../components/TopHeader';
 import { AndroidDateRangePickerDialog } from '../components/AndroidDateRangePickerDialog';
-import { fetchNotificationsApi } from '../services/apiService';
+import { fetchNotificationsApi, markNotificationRead } from '../services/apiService';
 import type { NotificationItem } from '../services/apiService';
 
 export function getSectionDisplayName(secId?: number, secDesc?: string): string {
@@ -160,6 +160,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   };
 
   const handleSelectNotification = (notif: NotificationItem) => {
+    // Opening a notification marks it as read (turns from green to white)
+    if (!notif.isRead) {
+      markNotificationRead(notif.id);
+      setNotifications(prev => prev.map(n => (n.id === notif.id ? { ...n, isRead: true } : n)));
+    }
+
     // Extract hole number from notification holeDescription (e.g. "HOLE 2" -> 2)
     const holeNumStr = (notif.holeDescription || '').replace(/\D/g, '');
     const holeNum = holeNumStr ? parseInt(holeNumStr, 10) : null;
@@ -935,10 +941,11 @@ const NotificationsOverlay: React.FC<{
             </div>
           </div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {notifications.map((item, idx) => {
               const opInfo = getOperationIconInfo(item.operationType);
               const isSelected = selectedNotifId === item.id;
+              const isUnread = !item.isRead;
 
               return (
                 <React.Fragment key={item.id || idx}>
@@ -950,9 +957,13 @@ const NotificationsOverlay: React.FC<{
                       }
                     }}
                     style={{
-                      backgroundColor: isSelected ? '#D1E2CE' : 'transparent',
-                      borderRadius: isSelected ? 16 : 0,
-                      padding: isSelected ? 14 : '8px 4px',
+                      // Unread = green, read = white
+                      backgroundColor: isUnread ? '#DCEFD8' : '#FFFFFF',
+                      border: isSelected
+                        ? '2px solid #2E7D32'
+                        : isUnread ? '1px solid #A5D6A7' : '1px solid var(--gs-outline-soft)',
+                      borderRadius: 16,
+                      padding: 14,
                       display: 'flex',
                       flexDirection: 'column',
                       gap: 8,
@@ -964,7 +975,7 @@ const NotificationsOverlay: React.FC<{
                       <span style={{
                         padding: '4px 10px',
                         borderRadius: 8,
-                        backgroundColor: isSelected ? '#C1D9BD' : '#EEEEEE',
+                        backgroundColor: isUnread ? '#C1D9BD' : '#EEEEEE',
                         fontSize: 10,
                         fontWeight: 700,
                         color: 'var(--gs-text-primary)',
@@ -990,6 +1001,12 @@ const NotificationsOverlay: React.FC<{
                       <span style={{ fontSize: 10, color: 'var(--gs-text-muted)' }}>
                         {item.timestamp}
                       </span>
+                      {isUnread && (
+                        <span
+                          title="Unread"
+                          style={{ width: 8, height: 8, borderRadius: '50%', backgroundColor: '#2E7D32', flexShrink: 0 }}
+                        />
+                      )}
                     </div>
 
                     <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--gs-text-primary)' }}>
@@ -1000,9 +1017,6 @@ const NotificationsOverlay: React.FC<{
                       {item.description}
                     </div>
                   </div>
-                  {idx < notifications.length - 1 && !isSelected && (
-                    <hr style={{ border: 'none', borderTop: '1px solid var(--gs-outline-soft)', margin: 0 }} />
-                  )}
                 </React.Fragment>
               );
             })}

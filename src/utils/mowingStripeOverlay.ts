@@ -103,7 +103,8 @@ export function computePolygonBounds(points: LatLng[]): LatLngBounds {
 export function createMowingStripeOverlay(
   stripeAxes: number[],
   polygonPoints: LatLng[],
-  bounds: LatLngBounds
+  bounds: LatLngBounds,
+  anchor?: LatLng
 ): string | null {
   if (stripeAxes.length === 0 || polygonPoints.length < 3) return null;
 
@@ -139,18 +140,26 @@ export function createMowingStripeOverlay(
     // First layer is 100% opacity, subsequent layers at 50% opacity
     ctx.globalAlpha = index === 0 ? 1.0 : 0.5;
 
-    // Rotate around center by stripe axis angle clockwise from North
+    // Rotate by the stripe axis angle (clockwise from North) around a pivot. When a hole-wide
+    // [anchor] is given, every section uses the same geographic pivot, so stripes line up across
+    // neighbouring / overlapping sections (e.g. Tee1 + Tee2) instead of mixing into a blur.
     const angleDeg = angleDegrees(axis);
     const rad = (angleDeg * Math.PI) / 180;
-    const cx = geometry.widthPx / 2;
-    const cy = geometry.heightPx / 2;
+    const cx = anchor ? geometry.xPx(anchor.lng) : geometry.widthPx / 2;
+    const cy = anchor ? geometry.yPx(anchor.lat) : geometry.heightPx / 2;
 
     ctx.translate(cx, cy);
     ctx.rotate(rad);
     ctx.translate(-cx, -cy);
 
-    // Draw stripes centered around (cx, cy) covering the rotated bounds
-    const radius = diagonal;
+    // Draw stripes around the pivot, far enough to cover the whole (rotated) canvas
+    const radius = Math.max(
+      Math.hypot(cx, cy),
+      Math.hypot(geometry.widthPx - cx, cy),
+      Math.hypot(cx, geometry.heightPx - cy),
+      Math.hypot(geometry.widthPx - cx, geometry.heightPx - cy),
+      diagonal
+    );
     const startX = cx - Math.ceil(radius / pairWidthPx) * pairWidthPx;
     const endX = cx + radius + pairWidthPx;
     const startY = cy - radius;
@@ -170,6 +179,45 @@ export function createMowingStripeOverlay(
   });
 
   ctx.restore();
+
+  return canvas.toDataURL('image/png');
+}
+
+/**
+ * Solid fill for a section without mowing stripes, clipped to its KML boundary, drawn as a
+ * GroundOverlay so it stacks *under* striped sections (map polygons always draw above
+ * GroundOverlays and would hide the stripes of sections they overlap).
+ */
+export function createSolidSectionOverlay(
+  polygonPoints: LatLng[],
+  bounds: LatLngBounds,
+  color: string,
+  alpha: number
+): string | null {
+  if (polygonPoints.length < 3) return null;
+
+  const geometry = new SectionOverlayGeometry(bounds);
+  if (!geometry.isValid) return null;
+
+  // A flat colour needs far fewer pixels than stripes
+  const scale = Math.min(1, 512 / Math.max(geometry.widthPx, geometry.heightPx));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(geometry.widthPx * scale));
+  canvas.height = Math.max(1, Math.round(geometry.heightPx * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  polygonPoints.forEach((pt, i) => {
+    const x = geometry.xPx(pt.lng) * scale;
+    const y = geometry.yPx(pt.lat) * scale;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  ctx.closePath();
+  ctx.fill();
 
   return canvas.toDataURL('image/png');
 }

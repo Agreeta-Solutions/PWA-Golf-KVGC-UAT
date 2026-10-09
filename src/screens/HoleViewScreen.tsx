@@ -23,7 +23,8 @@ import type { BaseGridCell } from '../utils/gridGenerator';
 import { logSafeError } from '../utils/logger';
 import { ChevronDown, ChevronUp, Layers, Crosshair, Calendar } from 'lucide-react';
 import { resolveLayers } from '../utils/mowingPatternResolver';
-import { createMowingStripeOverlay, computePolygonBounds } from '../utils/mowingStripeOverlay';
+import { createMowingStripeOverlay, createSolidSectionOverlay, computePolygonBounds } from '../utils/mowingStripeOverlay';
+import { getActiveCourseInfo } from '../services/weatherService';
 import { AndroidDatePickerDialog } from '../components/AndroidDatePickerDialog';
 
 const holeBaseCellsCache = new Map<string, BaseGridCell[]>();
@@ -46,11 +47,12 @@ const mapContainerStyle = {
   height: '100%'
 };
 
-// Default center tuned directly to Kharghar Golf Course Hole 1 (Lat ~19.0575, Lng ~73.0636)
-const defaultCenter: LatLng = {
-  lat: 19.0575,
-  lng: 73.0636
-};
+// Map center used until the hole's KML outlines load: the active course's coordinates
+// (RACV Healesville Country Club by default, Kharghar / Dirab when connected to those APIs).
+function getDefaultCenter(): LatLng {
+  const course = getActiveCourseInfo();
+  return { lat: course.latitude, lng: course.longitude };
+}
 
 // Global Module-Level In-Memory KML Polygon Cache for 0ms instant hole toggling
 const kmlCacheMap = new Map<number, Map<number, LatLng[]>>();
@@ -127,7 +129,7 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(initialTaskId ?? null);
   // Default Task View active matching Android DynamicHoleView.kt line 312
   const [isTaskViewActive, setIsTaskViewActive] = useState<boolean>(true);
-  const initialMapCenterRef = useRef<LatLng>(defaultCenter);
+  const initialMapCenterRef = useRef<LatLng>(getDefaultCenter());
 
   useEffect(() => {
     if (initialHoleId && initialHoleId !== selectedHoleId) {
@@ -649,6 +651,29 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
     return result;
   }, [mowingResultReady, activeLayer, kmlPolygons, mowingBySection, getSectionDescription]);
 
+  // Stable view of the stripe layers for drawing: while mowing data is (re)loading keep showing the
+  // last result, and only hand out a new Map when the stripe content actually changes. Without this
+  // every tasks/sections refresh clears and redraws all overlays, which makes them flicker.
+  const lastStripeAxesRef = useRef<Map<number, number[]>>(new Map());
+  const lastStripeSigRef = useRef<string>('');
+  const stableStripeAxesBySection = useMemo<Map<number, number[]>>(() => {
+    if (activeLayer !== 'LANDSCAPE') {
+      lastStripeAxesRef.current = new Map();
+      lastStripeSigRef.current = '';
+      return lastStripeAxesRef.current;
+    }
+    if (!mowingResultReady) return lastStripeAxesRef.current;
+    const sig = Array.from(stripeAxesBySection.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([id, axes]) => `${id}:${axes.join(',')}`)
+      .join('|');
+    if (sig !== lastStripeSigRef.current) {
+      lastStripeSigRef.current = sig;
+      lastStripeAxesRef.current = stripeAxesBySection;
+    }
+    return lastStripeAxesRef.current;
+  }, [activeLayer, mowingResultReady, stripeAxesBySection]);
+
   // Compute bottom mowing cards data (matching Android DynamicHoleView.kt & LandscapeMowingScreen.kt)
   interface MowingSectionCardData {
     sectionId: number;
@@ -803,29 +828,70 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
     formatMowingDate
   ]);
 
-  // Native GroundOverlays for mowing stripe patterns (LANDSCAPE layer)
+  // Native GroundOverlays for the LANDSCAPE layer: solid fills for sections without stripes and
+  // mowing stripe patterns for the rest. Rebuilt only when what they show actually changes.
+  const mowingOverlaySigRef = useRef<string>('');
+  const clearMowingOverlays = useCallback(() => {
+    mowingGroundOverlaysRef.current.forEach((ov) => ov.setMap(null));
+    mowingGroundOverlaysRef.current.clear();
+    mowingOverlaySigRef.current = '';
+  }, []);
+
   useEffect(() => {
     if (!mapInstance || !window.google) return;
 
-    // Clean up existing overlays
-    mowingGroundOverlaysRef.current.forEach((ov) => ov.setMap(null));
-    mowingGroundOverlaysRef.current.clear();
+    if (activeLayer !== 'LANDSCAPE') {
+      clearMowingOverlays();
+      return;
+    }
 
-    if (activeLayer !== 'LANDSCAPE') return;
+    // Content signature: section ids, their stripe axes and polygon shapes
+    const sig = Array.from(kmlPolygons.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([secId, pts]) => {
+        const first = pts[0];
+        const last = pts[pts.length - 1];
+        const axes = stableStripeAxesBySection.get(secId) || [];
+        return `${secId}:${axes.join(',')}:${pts.length}:${first?.lat},${first?.lng}:${last?.lat},${last?.lng}`;
+      })
+      .join('|');
+    if (sig === mowingOverlaySigRef.current && mowingGroundOverlaysRef.current.size > 0) return;
 
-    stripeAxesBySection.forEach((axes, secId) => {
-      const points = kmlPolygons.get(secId);
-      if (!points || points.length < 3) return;
+    clearMowingOverlays();
+    mowingOverlaySigRef.current = sig;
 
-      const bounds = computePolygonBounds(points);
-      const dataUrl = createMowingStripeOverlay(axes, points, bounds);
+    // One geographic stripe pivot for the whole hole, so overlapping sections line up
+    const allPoints: LatLng[] = [];
+    kmlPolygons.forEach((pts) => allPoints.push(...pts));
+    if (allPoints.length === 0) return;
+    const holeBounds = computePolygonBounds(allPoints);
+    const anchor: LatLng = {
+      lat: (holeBounds.southwest.lat + holeBounds.northeast.lat) / 2,
+      lng: (holeBounds.southwest.lng + holeBounds.northeast.lng) / 2
+    };
+
+    // Largest sections first: GroundOverlays stack in the order they are added, so smaller
+    // sections (tees, greens) sit on top of the larger ones around them.
+    const ordered = Array.from(kmlPolygons.entries())
+      .filter(([, pts]) => pts && pts.length >= 3)
+      .map(([secId, pts]) => {
+        const b = computePolygonBounds(pts);
+        const area = (b.northeast.lat - b.southwest.lat) * (b.northeast.lng - b.southwest.lng);
+        return { secId, pts, b, area };
+      })
+      .sort((x, y) => y.area - x.area);
+
+    ordered.forEach(({ secId, pts, b }) => {
+      const axes = stableStripeAxesBySection.get(secId) || [];
+      const dataUrl = axes.length > 0
+        ? createMowingStripeOverlay(axes, pts, b, anchor)
+        : createSolidSectionOverlay(pts, b, '#4E9A3E', 0.85);
       if (!dataUrl) return;
 
       const gBounds = new window.google.maps.LatLngBounds(
-        new window.google.maps.LatLng(bounds.southwest.lat, bounds.southwest.lng),
-        new window.google.maps.LatLng(bounds.northeast.lat, bounds.northeast.lng)
+        new window.google.maps.LatLng(b.southwest.lat, b.southwest.lng),
+        new window.google.maps.LatLng(b.northeast.lat, b.northeast.lng)
       );
-
       const overlay = new window.google.maps.GroundOverlay(dataUrl, gBounds, {
         opacity: 1.0,
         clickable: false
@@ -833,12 +899,10 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
       overlay.setMap(mapInstance);
       mowingGroundOverlaysRef.current.set(secId, overlay);
     });
+  }, [mapInstance, activeLayer, stableStripeAxesBySection, kmlPolygons, clearMowingOverlays]);
 
-    return () => {
-      mowingGroundOverlaysRef.current.forEach((ov) => ov.setMap(null));
-      mowingGroundOverlaysRef.current.clear();
-    };
-  }, [mapInstance, activeLayer, stripeAxesBySection, kmlPolygons]);
+  // Remove mowing overlays when the screen unmounts
+  useEffect(() => clearMowingOverlays, [clearMowingOverlays]);
 
   // Compute centroid & bounds strictly from KML boundary points (prevents grid re-fetching map camera fluctuations)
   const kmlBoundaryPoints = useMemo(() => {
@@ -850,7 +914,7 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
   }, [kmlPolygons]);
 
   const centroid = useMemo(() => {
-    if (kmlBoundaryPoints.length === 0) return defaultCenter;
+    if (kmlBoundaryPoints.length === 0) return getDefaultCenter();
     const latSum = kmlBoundaryPoints.reduce((acc, p) => acc + p.lat, 0);
     const lngSum = kmlBoundaryPoints.reduce((acc, p) => acc + p.lng, 0);
     return {
@@ -1030,10 +1094,10 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
           ? selectedUiSection.sectionIds.includes(secId)
           : (selectedSectionId === null || selectedSectionId === secId));
 
-        const hasStripes = activeLayer === 'LANDSCAPE' && (stripeAxesBySection.get(secId)?.length || 0) > 0;
+        // Section fills (solid or striped) are drawn as GroundOverlays; polygons are outlines only
         const strokeColor = activeLayer === 'MOISTURE' ? '#90CAF9' : '#FFFFFF';
-        const fillColor = (activeLayer === 'LANDSCAPE' && !hasStripes) ? '#4E9A3E' : 'transparent';
-        const fillOpacity = (activeLayer === 'LANDSCAPE' && !hasStripes) ? 0.85 : 0;
+        const fillColor = 'transparent';
+        const fillOpacity = 0;
 
         const poly = new window.google.maps.Polygon({
           paths: points,
@@ -1056,10 +1120,10 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
           ? selectedUiSection.sectionIds.includes(secId)
           : (selectedSectionId === null || selectedSectionId === secId));
 
-        const hasStripes = activeLayer === 'LANDSCAPE' && (stripeAxesBySection.get(secId)?.length || 0) > 0;
+        // Section fills (solid or striped) are drawn as GroundOverlays; polygons are outlines only
         const strokeColor = activeLayer === 'MOISTURE' ? '#90CAF9' : '#FFFFFF';
-        const fillColor = (activeLayer === 'LANDSCAPE' && !hasStripes) ? '#4E9A3E' : 'transparent';
-        const fillOpacity = (activeLayer === 'LANDSCAPE' && !hasStripes) ? 0.85 : 0;
+        const fillColor = 'transparent';
+        const fillOpacity = 0;
 
         if (poly) {
           poly.setOptions({
@@ -1088,7 +1152,7 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
         }
       });
     }
-  }, [mapInstance, kmlPolygons, selectedSectionId, selectedUiSection, activeLayer, stripeAxesBySection]);
+  }, [mapInstance, kmlPolygons, selectedSectionId, selectedUiSection, activeLayer]);
 
   const layerOptions: Array<{ id: HoleViewLayer; label: string; image: string }> = [
     { id: 'SATELLITE', label: 'SATELLITE', image: '/assets/img_layer_satellite.png' },
@@ -1617,7 +1681,7 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
               left: 0,
               right: 0,
               display: 'flex',
-              alignItems: 'flex-end',
+              alignItems: 'stretch',
               gap: 8,
               overflowX: 'auto',
               padding: '8px 12px',
@@ -1653,6 +1717,7 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
                   }
                 }}
                 style={{
+                  flex: '1 1 0',
                   minWidth: 96,
                   maxWidth: 140,
                   backgroundColor: card.isSelected ? '#2E7D32' : '#388E3C',
@@ -1663,7 +1728,7 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
                   display: 'flex',
                   flexDirection: 'column',
                   alignItems: 'center',
-                  justifyContent: 'center',
+                  justifyContent: 'space-between',
                   boxShadow: '0 4px 12px rgba(0, 0, 0, 0.25)',
                   flexShrink: 0,
                   boxSizing: 'border-box'
@@ -1694,7 +1759,17 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
                   }}
                 />
 
-                {/* 2. Direction Rows */}
+                {/* 2. Direction Rows: fills the middle so every card is the same height */}
+                <div
+                  style={{
+                    flex: 1,
+                    width: '100%',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center'
+                  }}
+                >
                 {card.directions.map((dirText, idx) => (
                   <React.Fragment key={idx}>
                     {idx > 0 && (
@@ -1719,6 +1794,7 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
                     </span>
                   </React.Fragment>
                 ))}
+                </div>
 
                 <div
                   style={{

@@ -35,6 +35,3 @@ export function getAdvisoryByName(diseaseName: string): AdvisoryItem | null {
   );
 }
 
-export function getAllAdvisories(): AdvisoryItem[] {
-  return advisoryCache;
-}

@@ -1,14 +1,5 @@
 export type TaskType = 'PEST' | 'FERTILIZER' | 'VEG_STRESS' | 'MOISTURE' | 'GENERAL' | 'IRRIGATION';
 
-export const TaskTypeValues = {
-  PEST: 'PEST' as TaskType,
-  FERTILIZER: 'FERTILIZER' as TaskType,
-  VEG_STRESS: 'VEG_STRESS' as TaskType,
-  MOISTURE: 'MOISTURE' as TaskType,
-  GENERAL: 'GENERAL' as TaskType,
-  IRRIGATION: 'IRRIGATION' as TaskType
-};
-
 export interface TaskApiItem {
   taskLogId?: number;
   id?: string | number;

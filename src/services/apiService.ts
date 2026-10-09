@@ -92,14 +92,6 @@ export function getCachedReferenceData(): ReferenceDataResponse['data'] | undefi
   return cachedReferenceData;
 }
 
-export function clearReferenceDataCache(): void {
-  cachedReferenceData = undefined;
-  inFlightReferenceDataPromise = null;
-  if (typeof localStorage !== 'undefined') {
-    try { localStorage.removeItem('gs_reference_data'); } catch {}
-  }
-}
-
 export async function fetchReferenceData(): Promise<ReferenceDataResponse['data'] | undefined> {
   if (cachedReferenceData) {
     return cachedReferenceData;
@@ -301,7 +293,7 @@ export async function fetchHoleSections(holeId: number): Promise<Array<{ id: num
           return holeSections;
         }
       }
-    } catch (e) {
+    } catch {
       // ignore
     } finally {
       inFlightHoleSectionsPromises.delete(holeId);
@@ -358,7 +350,7 @@ export function getCachedHoleAreaPolygons(holeId: number): Map<number, LatLng[]>
           return map;
         }
       }
-    } catch (e) {
+    } catch {
       // ignore
     }
   }
@@ -378,7 +370,7 @@ export function getCachedHoleAreaPolygons(holeId: number): Map<number, LatLng[]>
           return map;
         }
       }
-    } catch (e) {
+    } catch {
       // ignore
     }
   }
@@ -436,7 +428,7 @@ export async function fetchHoleAreaPolygons(holeId: number): Promise<Map<number,
                   if (kmlRes.ok) {
                     kmlText = await kmlRes.text();
                   }
-                } catch (proxyErr) {
+                } catch {
                   try {
                     const rawRes = await fetch(rawKmlUrl);
                     if (rawRes.ok) {
@@ -477,10 +469,10 @@ export async function fetchHoleAreaPolygons(holeId: number): Promise<Map<number,
       });
       const jsonStr = JSON.stringify(serializable);
       if (typeof localStorage !== 'undefined') {
-        try { localStorage.setItem(`gs_kml_${holeId}`, jsonStr); } catch (e) {}
+        try { localStorage.setItem(`gs_kml_${holeId}`, jsonStr); } catch {}
       }
       if (typeof sessionStorage !== 'undefined') {
-        try { sessionStorage.setItem(`gs_kml_${holeId}`, jsonStr); } catch (e) {}
+        try { sessionStorage.setItem(`gs_kml_${holeId}`, jsonStr); } catch {}
       }
     }
 
@@ -572,7 +564,7 @@ export async function fetchSatelliteDates(
                 if (dStr) allDatesSet.add(dStr);
               }
             });
-          } catch (e) {
+          } catch {
             // Ignore individual section date errors
           }
         })
@@ -649,7 +641,6 @@ export async function fetchSatelliteGridData(
             const rawData: any = response.data?.data || response.data;
             const items: any[] = 
               rawData?.satellitePoints || 
-              rawData?.['satellitePoints'] || 
               rawData?.['satellite Analysis Details'] || 
               rawData?.['satellite Dates'] || 
               (Array.isArray(rawData) ? rawData : []);
@@ -668,7 +659,7 @@ export async function fetchSatelliteGridData(
                 });
               }
             });
-          } catch (e) {
+          } catch {
             // Ignore individual section point errors
           }
         })
@@ -704,10 +695,6 @@ export function prefetchAdjacentHole(currentHoleId: number): void {
   });
 }
 
-export async function prefetchSatelliteData(holeId: number = 1): Promise<void> {
-  prefetchAdjacentHole(holeId);
-}
-
 export interface NotificationItem {
   id: string;
   taskId?: string;
@@ -717,6 +704,23 @@ export interface NotificationItem {
   operationType: string;
   timestamp: string;
   isHighlighted?: boolean;
+  /** Read / unread state (notification_is_read in Firestore). Unread items are shown in green. */
+  isRead?: boolean;
+}
+
+/** Normalises the API's read flag (true / "true" / 1) whatever casing the field arrives in. */
+function parseIsRead(item: any): boolean {
+  const raw =
+    item?.isRead ?? item?.IsRead ?? item?.notificationIsRead ?? item?.NotificationIsRead ??
+    item?.notification_is_read ?? item?.is_read ?? item?.read;
+  return raw === true || raw === 1 || String(raw).toLowerCase() === 'true';
+}
+
+/** Marks one notification as read in the locally stored list and returns the updated list. */
+export function markNotificationRead(id: string): NotificationItem[] {
+  const updated = getLocalNotifications().map(n => (n.id === id ? { ...n, isRead: true } : n));
+  saveLocalNotifications(updated);
+  return updated;
 }
 
 function getNotificationsStorageKey(): string {
@@ -758,13 +762,13 @@ export function triggerSystemNotification(title: string, body: string): void {
         navigator.serviceWorker.ready.then(reg => {
           reg.showNotification(title, options);
         }).catch(() => {
-          try { new Notification(title, options); } catch (e) {}
+          try { new Notification(title, options); } catch {}
         });
       } else {
-        try { new Notification(title, options); } catch (e) {}
+        try { new Notification(title, options); } catch {}
       }
     } else if (Notification.permission === 'default') {
-      try { Notification.requestPermission(); } catch (e) {}
+      try { Notification.requestPermission(); } catch {}
     }
   }
 }
@@ -779,7 +783,8 @@ export function addNewTaskNotification(task: HomeTaskUi): NotificationItem[] {
     holeDescription: task.holeDescription || 'HOLE',
     operationType: (task.taskCategoryDescription || 'general').toLowerCase(),
     timestamp: nowStr,
-    isHighlighted: true
+    isHighlighted: true,
+    isRead: false
   };
 
   const updated = [newNotif, ...current.map(n => ({ ...n, isHighlighted: false }))];
@@ -817,7 +822,9 @@ export async function fetchNotificationsApi(): Promise<NotificationItem[]> {
         holeDescription: item.holeDescription || item.HoleDescription || 'HOLE',
         operationType: (item.operationType || item.OperationType || 'general').toLowerCase(),
         timestamp: item.createdDate || item.CreatedDate || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        isHighlighted: idx === 0
+        isHighlighted: idx === 0,
+        // Read if the server says so, or if the user already opened it on this device
+        isRead: parseIsRead(item) || localItems.some(l => l.id === String(item.id || item.Id || idx) && l.isRead)
       }));
 
       // Merge server notifications with local items avoiding duplicates by title/description
@@ -839,11 +846,6 @@ export async function fetchNotificationsApi(): Promise<NotificationItem[]> {
 
 const l1MowingCache = new Map<string, MowingDirectionDetail[]>();
 const inFlightMowingPromises = new Map<string, Promise<MowingDirectionDetail[]>>();
-
-export function clearMowingCache(): void {
-  l1MowingCache.clear();
-  inFlightMowingPromises.clear();
-}
 
 export function getCachedMowingDirections(
   holeId: number,
@@ -974,10 +976,13 @@ export async function fetchMowingDirectionsSectionWise(
     }
   }
 
-  // 1. Fetch hole-level mowing directions (where sectionId is omitted)
-  // This captures all sections (Tee, Fairway, Green, Approach) if the backend returns at hole level
+  // 1. Hole-level mowing directions (sectionId omitted) are only a fallback for when the hole's
+  // sections are unknown. The Web API rejects api/Mowing without a sectionId (405 Method Not
+  // Allowed), so when we have section ids we go straight to the per-section calls below.
   try {
-    const holeWideDetails = await fetchMowingDirections(holeId, null, date);
+    const holeWideDetails = distinctIds.length === 0
+      ? await fetchMowingDirections(holeId, null, date)
+      : [];
     if (holeWideDetails && holeWideDetails.length > 0) {
       const holeSecs = holeSectionCache.get(holeId) || [];
       holeWideDetails.forEach(d => {
@@ -1013,7 +1018,7 @@ export async function fetchMowingDirectionsSectionWise(
         });
       });
     }
-  } catch (e) {
+  } catch {
     // ignore
   }
 
@@ -1027,7 +1032,7 @@ export async function fetchMowingDirectionsSectionWise(
       try {
         const details = await fetchMowingDirections(holeId, secId, date);
         return { secId, details };
-      } catch (e) {
+      } catch {
         return { secId, details: [] };
       }
     })

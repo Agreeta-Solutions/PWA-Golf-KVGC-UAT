@@ -63,22 +63,6 @@ export function angleDegrees(axis: number): number {
 }
 
 /**
- * Reference-data section names "Tee1", "Tee2", "Tee3", ...
- */
-export function isTeeSection(sectionDescription?: string | null): boolean {
-  return !!sectionDescription && sectionDescription.trim().toLowerCase().startsWith('tee');
-}
-
-/**
- * "Tee2" -> 2; names without a number sort last.
- */
-function teeNumber(description?: string | null): number {
-  if (!description) return Number.MAX_SAFE_INTEGER;
-  const digits = description.replace(/\D/g, '');
-  return digits ? parseInt(digits, 10) : Number.MAX_SAFE_INTEGER;
-}
-
-/**
  * Stripe axes in draw order (first = full opacity, rest = half), or empty if nothing parses.
  */
 export function resolveLayers(details: MowingDirectionDetail[]): number[] {
@@ -115,44 +99,3 @@ export interface SectionMowingInput {
   details?: MowingDirectionDetail[];
 }
 
-/**
- * Layers per section id for one hole. A section uses its own API directions when they resolve to
- * at least one stripe axis. A tee without usable data copies the lowest-numbered
- * tee that has data (Tee1 before Tee2 ...); if no tee has data it gets nothing.
- */
-export function layersForSections(sections: SectionMowingInput[]): Map<number, number[]> {
-  const ownLayers = new Map<number, number[]>();
-  for (const sec of sections) {
-    ownLayers.set(sec.sectionId, resolveLayers(sec.details || []));
-  }
-
-  // Find lowest-numbered tee with data
-  const teeSectionsWithData = sections
-    .filter(s => isTeeSection(s.description) && (ownLayers.get(s.sectionId)?.length || 0) > 0)
-    .sort((a, b) => {
-      const numDiff = teeNumber(a.description) - teeNumber(b.description);
-      if (numDiff !== 0) return numDiff;
-      return a.sectionId - b.sectionId;
-    });
-
-  const teeSourceLayers = teeSectionsWithData.length > 0
-    ? ownLayers.get(teeSectionsWithData[0].sectionId) || []
-    : [];
-
-  const result = new Map<number, number[]>();
-  for (const sec of sections) {
-    const own = ownLayers.get(sec.sectionId) || [];
-    let layers: number[] = [];
-    if (own.length > 0) {
-      layers = own;
-    } else if (isTeeSection(sec.description) && teeSourceLayers.length > 0) {
-      layers = teeSourceLayers;
-    }
-
-    if (layers.length > 0) {
-      result.set(sec.sectionId, layers);
-    }
-  }
-
-  return result;
-}

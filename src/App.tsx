@@ -90,7 +90,7 @@ export const App: React.FC = () => {
     setIsInitializing(false);
 
     if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
-      try { Notification.requestPermission(); } catch (e) {}
+      try { Notification.requestPermission(); } catch {}
     }
   }, []);
 

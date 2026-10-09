@@ -432,14 +432,3 @@ export function colorBaseGridCells(
   return gridSquares;
 }
 
-/**
- * Backward compatibility wrapper
- */
-export function generate10mFilledGrid(
-  sectionPolygon: LatLng[],
-  satellitePoints: SatelliteGridItem[],
-  isMoisture: boolean = false
-): GridSquare[] {
-  const baseCells = computeBaseGridCellsForSection(0, sectionPolygon);
-  return colorBaseGridCells(baseCells, satellitePoints, isMoisture);
-}

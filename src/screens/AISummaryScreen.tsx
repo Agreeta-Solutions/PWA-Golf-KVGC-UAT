@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   ChevronRight,
   AlertTriangle,
   MoreHorizontal,
-  RefreshCw
+  RefreshCw,
+  ChevronUp
 } from 'lucide-react';
 import {
   fetchWeatherForecast,
@@ -41,6 +42,22 @@ export const AISummaryScreen: React.FC = () => {
   // Expand / collapse for risk cards (limit 3 items initially)
   const [isHighRiskExpanded, setIsHighRiskExpanded] = useState<boolean>(false);
   const [isLowRiskExpanded, setIsLowRiskExpanded] = useState<boolean>(false);
+
+  // When a risk list is expanded, bring its title to the top of the screen with the items listed
+  // below it (otherwise they open below the fold and the tap looks like it did nothing).
+  const highRiskSectionRef = useRef<HTMLDivElement>(null);
+  const lowRiskSectionRef = useRef<HTMLDivElement>(null);
+  const revealSection = (ref: React.RefObject<HTMLDivElement | null>) => {
+    requestAnimationFrame(() => {
+      ref.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+  useEffect(() => {
+    if (isHighRiskExpanded) revealSection(highRiskSectionRef);
+  }, [isHighRiskExpanded]);
+  useEffect(() => {
+    if (isLowRiskExpanded) revealSection(lowRiskSectionRef);
+  }, [isLowRiskExpanded]);
 
   // Active course information
   const courseInfo = useMemo(() => getActiveCourseInfo(), []);
@@ -526,7 +543,10 @@ export const AISummaryScreen: React.FC = () => {
 
             {/* High Risk Section */}
             {highRiskDiseases.length > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+              <div
+                ref={highRiskSectionRef}
+                style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4, scrollMarginTop: 8 }}
+              >
                 <div
                   style={{
                     display: 'flex',
@@ -564,7 +584,7 @@ export const AISummaryScreen: React.FC = () => {
                       }}
                       title={isHighRiskExpanded ? 'Show Less' : 'Show More'}
                     >
-                      <MoreHorizontal size={22} />
+                      {isHighRiskExpanded ? <ChevronUp size={22} /> : <MoreHorizontal size={22} />}
                     </button>
                   )}
                 </div>
@@ -625,7 +645,10 @@ export const AISummaryScreen: React.FC = () => {
 
             {/* Low Risk Section */}
             {lowRiskDiseases.length > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+              <div
+                ref={lowRiskSectionRef}
+                style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8, scrollMarginTop: 8 }}
+              >
                 <div
                   style={{
                     display: 'flex',
@@ -660,7 +683,7 @@ export const AISummaryScreen: React.FC = () => {
                       }}
                       title={isLowRiskExpanded ? 'Show Less' : 'Show More'}
                     >
-                      <MoreHorizontal size={22} />
+                      {isLowRiskExpanded ? <ChevronUp size={22} /> : <MoreHorizontal size={22} />}
                     </button>
                   )}
                 </div>

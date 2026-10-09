@@ -79,11 +79,11 @@ export function getActiveCourseInfo(): CourseLocationInfo {
       longitude: 46.619
     };
   }
-  // Default to Pune Golf Course
+  // Default to RACV Healesville Country Club
   return {
-    courseName: 'Pune Golf Course',
-    latitude: 18.5204,
-    longitude: 73.8567
+    courseName: 'RACV Healesville Country Club',
+    latitude: -37.65029588,
+    longitude: 145.5023043
   };
 }
 

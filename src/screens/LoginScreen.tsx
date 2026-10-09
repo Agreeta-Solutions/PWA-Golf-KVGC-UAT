@@ -490,9 +490,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
             if (configuredEnvBase.includes('Kharghar')) return 'Kharghar Dev';
             if (configuredEnvBase.includes('Dirab') && configuredEnvBase.includes('UAT')) return 'Dirab UAT';
             if (configuredEnvBase.includes('Dirab')) return 'Dirab Dev';
-            if (configuredEnvBase.includes('UAT')) return 'Pune UAT';
+            if (configuredEnvBase.includes('UAT')) return 'RACV Healesville Country Club UAT';
             if (configuredEnvBase.includes('Staging')) return 'Staging';
-            if (configuredEnvBase.includes('WebAPI_Dev')) return 'Pune Dev';
+            if (configuredEnvBase.includes('WebAPI_Dev')) return 'RACV Healesville Country Club Dev';
             if (configuredEnvBase.endsWith('WebAPI')) return 'Production';
             return configuredEnvBase ? (configuredEnvBase.replace(/^https?:\/\//, '').split('/')[1] || 'Default') : 'Default';
           })()}</strong></span>
