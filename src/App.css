@@ -436,3 +436,21 @@
   background-color: #FFFFFF;
 }
 
+/* Android LinearProgressIndicator style indeterminate top progress bar */
+@keyframes indeterminateProgress {
+  0% {
+    transform: translateX(-100%);
+  }
+  50% {
+    transform: translateX(60%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}
+
+.indeterminate-progress-bar {
+  animation: indeterminateProgress 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+}
+

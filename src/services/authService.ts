@@ -53,8 +53,10 @@ export async function loginUser(username: string, password: string): Promise<Use
         localStorage.setItem(STORAGE_KEY_ROLEID, String(roleId));
       }
       localStorage.setItem(STORAGE_KEY_TIMESTAMP, String(Date.now()));
-      if (apiBaseUrl) {
-        localStorage.setItem(STORAGE_KEY_API_BASE, apiBaseUrl);
+      const configuredEnvBase = (import.meta.env.VITE_API_BASE_URL as string)?.trim()?.replace(/\/+$/, '')?.replace(/\/api\/?$/i, '')?.replace(/\/+$/, '');
+      const effectiveBase = configuredEnvBase || apiBaseUrl;
+      if (effectiveBase) {
+        localStorage.setItem(STORAGE_KEY_API_BASE, effectiveBase);
       }
 
       return {
@@ -89,11 +91,22 @@ export function getStoredSession(): UserSession | null {
   const userId = localStorage.getItem(STORAGE_KEY_USERID) || '';
   const roleIdStr = localStorage.getItem(STORAGE_KEY_ROLEID);
   const timestampStr = localStorage.getItem(STORAGE_KEY_TIMESTAMP);
-  let apiBaseUrl = localStorage.getItem(STORAGE_KEY_API_BASE) || undefined;
+  const configuredEnvBase = (import.meta.env.VITE_API_BASE_URL as string)?.trim()?.replace(/\/+$/, '')?.replace(/\/api\/?$/i, '')?.replace(/\/+$/, '');
+  const storedApiBase = localStorage.getItem(STORAGE_KEY_API_BASE)?.trim()?.replace(/\/+$/, '')?.replace(/\/api\/?$/i, '')?.replace(/\/+$/, '');
 
-  if (!apiBaseUrl) {
-    apiBaseUrl = (import.meta.env.VITE_API_BASE_URL as string) || '';
+  // Detect environment switch: If configured env base changed from stored base, invalidate old session immediately
+  if (configuredEnvBase && storedApiBase && storedApiBase !== configuredEnvBase) {
+    clearSession();
+    localStorage.setItem(STORAGE_KEY_API_BASE, configuredEnvBase);
+    return null;
   }
+
+  // Sync stored API base if not yet set
+  if (configuredEnvBase && (!storedApiBase || storedApiBase !== configuredEnvBase)) {
+    localStorage.setItem(STORAGE_KEY_API_BASE, configuredEnvBase);
+  }
+
+  const apiBaseUrl = configuredEnvBase || storedApiBase || undefined;
 
   // B-3: Check absolute session expiry (24 hours) to prevent stale session persistence
   const MAX_SESSION_MS = 24 * 60 * 60 * 1000;

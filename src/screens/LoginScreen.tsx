@@ -467,6 +467,36 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
             )}
           </form>
         )}
+
+        {/* Active Golf Course Environment Badge */}
+        <div style={{
+          marginTop: 16,
+          padding: '4px 10px',
+          borderRadius: 12,
+          backgroundColor: 'rgba(0, 0, 0, 0.04)',
+          fontSize: 11,
+          color: '#555',
+          textAlign: 'center',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 6
+        }}>
+          <span style={{ width: 6, height: 6, borderRadius: '50%', backgroundColor: '#2E7D32' }} />
+          <span>Connected: <strong style={{ color: '#1B5E20' }}>{(() => {
+            const configuredEnvBase = (import.meta.env.VITE_API_BASE_URL as string)?.trim() || '';
+            if (configuredEnvBase.includes('RACV')) return 'RACV Dev';
+            if (configuredEnvBase.includes('Kharghar') && configuredEnvBase.includes('UAT')) return 'Kharghar UAT';
+            if (configuredEnvBase.includes('Kharghar')) return 'Kharghar Dev';
+            if (configuredEnvBase.includes('Dirab') && configuredEnvBase.includes('UAT')) return 'Dirab UAT';
+            if (configuredEnvBase.includes('Dirab')) return 'Dirab Dev';
+            if (configuredEnvBase.includes('UAT')) return 'Pune UAT';
+            if (configuredEnvBase.includes('Staging')) return 'Staging';
+            if (configuredEnvBase.includes('WebAPI_Dev')) return 'Pune Dev';
+            if (configuredEnvBase.endsWith('WebAPI')) return 'Production';
+            return configuredEnvBase ? (configuredEnvBase.replace(/^https?:\/\//, '').split('/')[1] || 'Default') : 'Default';
+          })()}</strong></span>
+        </div>
       </div>
     </div>
   );

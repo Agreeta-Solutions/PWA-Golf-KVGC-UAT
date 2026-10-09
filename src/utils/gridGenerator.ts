@@ -43,6 +43,11 @@ export function getColorForColourId(colourCode: string | number, isMoisture: boo
     return str;
   }
 
+  // 1b. Direct Hex Color without '#' (e.g. "006400", "7ECAF2", "D30000")
+  if (/^[0-9A-Fa-f]{6}$/.test(str)) {
+    return '#' + str;
+  }
+
   // 2. Numeric colourId mapping matching Android DynamicHoleView.kt exactly
   const colourId = parseInt(str, 10);
   if (isNaN(colourId)) return null;
@@ -346,15 +351,19 @@ export function colorBaseGridCells(
     if (c.center.lng < minCellLng) minCellLng = c.center.lng;
     if (c.center.lng > maxCellLng) maxCellLng = c.center.lng;
   }
-  const LAT_MARGIN = 0.0006; // ~65 meters margin
-  const LNG_MARGIN = 0.0006;
+  const LAT_MARGIN = 0.015; // ~1.6 km margin to prevent dropping valid points on any hole shape
+  const LNG_MARGIN = 0.015;
 
-  const validHolePoints = filteredPoints.filter(p =>
+  let validHolePoints = filteredPoints.filter(p =>
     p.latitude >= minCellLat - LAT_MARGIN &&
     p.latitude <= maxCellLat + LAT_MARGIN &&
     p.longitude >= minCellLng - LNG_MARGIN &&
     p.longitude <= maxCellLng + LNG_MARGIN
   );
+
+  if (validHolePoints.length === 0) {
+    validHolePoints = filteredPoints;
+  }
 
   if (validHolePoints.length === 0) {
     return [];

@@ -3,23 +3,43 @@ import type { TaskListApiResponse, HomeTaskUi, TaskType } from '../types/task';
 import type { HoleAreaResponse, LatLng, SatelliteDatesResponse, SatelliteGridResponse, SatelliteGridItem, ReferenceDataResponse, MowingDirectionDetail } from '../types/hole';
 import { parseKMLCoordinates } from '../utils/kmlParser';
 import { compressImage } from '../utils/imageUtils';
-import { getStoredSession } from './authService';
+import { getStoredSession, clearSession } from './authService';
 import { makeBasicAuthHeader } from '../utils/crypto';
 import { logSafeError } from '../utils/logger';
 
 // Always use local proxies to prevent CORS issues
 const BASE_URL = '/api';
 
-// Attach target API base header dynamically (supports Kharghar Dev & Pune Dev per user session)
+// Attach target API base header dynamically (supports Kharghar Dev, Pune Dev, RACV Dev per user session or .env switch)
 axios.interceptors.request.use((config) => {
   const session = getStoredSession();
   const url = config.url || '';
+  const configuredEnvBase = (import.meta.env.VITE_API_BASE_URL as string)?.trim()?.replace(/\/+$/, '')?.replace(/\/api\/?$/i, '')?.replace(/\/+$/, '');
+  const targetBase = configuredEnvBase || session?.apiBaseUrl;
   // Only attach X-Target-Api-Base to internal /api calls, NEVER to external third-party APIs
-  if (session?.apiBaseUrl && (url.startsWith('/api') || (url.startsWith('/') && !url.startsWith('//'))) && !url.startsWith('/api/weather')) {
-    config.headers['X-Target-Api-Base'] = session.apiBaseUrl;
+  if (targetBase && (url.startsWith('/api') || (url.startsWith('/') && !url.startsWith('//'))) && !url.startsWith('/api/weather')) {
+    config.headers['X-Target-Api-Base'] = targetBase;
   }
   return config;
 });
+
+// Handle 401 Unauthorized globally: automatically invalidate stale session and signal UI
+axios.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const status = error?.response?.status;
+    const isLoginRequest = error.config?.url?.includes('/api/auth/login');
+    if (status === 401 && !isLoginRequest) {
+      clearSession();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('gs_auth_unauthorized', {
+          detail: { message: 'Session unauthorized or expired for this environment. Please sign in.' }
+        }));
+      }
+    }
+    return Promise.reject(error);
+  }
+);
 
 // L1 In-Memory Cache Maps
 const l1DatesCache = new Map<string, string[]>();
@@ -57,21 +77,66 @@ function getStatusLabel(statusId?: number, fallback?: string): string {
   return fallback || 'Pending';
 }
 
-export async function fetchReferenceData(): Promise<ReferenceDataResponse['data'] | undefined> {
-  try {
-    const url = `${BASE_URL}/ReferenceData`;
-    const authHeader = getAuthHeader();
-    const response = await axios.get<ReferenceDataResponse>(url, {
-      headers: {
-        'Authorization': authHeader
-      }
-    });
-
-    return response.data?.data;
-  } catch (err) {
-    logSafeError('fetchReferenceData', err);
-    return undefined;
+let cachedReferenceData: ReferenceDataResponse['data'] | undefined = (() => {
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem('gs_reference_data');
+      if (raw) return JSON.parse(raw);
+    } catch {}
   }
+  return undefined;
+})();
+let inFlightReferenceDataPromise: Promise<ReferenceDataResponse['data'] | undefined> | null = null;
+
+export function getCachedReferenceData(): ReferenceDataResponse['data'] | undefined {
+  return cachedReferenceData;
+}
+
+export function clearReferenceDataCache(): void {
+  cachedReferenceData = undefined;
+  inFlightReferenceDataPromise = null;
+  if (typeof localStorage !== 'undefined') {
+    try { localStorage.removeItem('gs_reference_data'); } catch {}
+  }
+}
+
+export async function fetchReferenceData(): Promise<ReferenceDataResponse['data'] | undefined> {
+  if (cachedReferenceData) {
+    return cachedReferenceData;
+  }
+  if (inFlightReferenceDataPromise) {
+    return inFlightReferenceDataPromise;
+  }
+
+  inFlightReferenceDataPromise = (async () => {
+    try {
+      const url = `${BASE_URL}/ReferenceData`;
+      const authHeader = getAuthHeader();
+      const response = await axios.get<ReferenceDataResponse>(url, {
+        headers: {
+          'Authorization': authHeader
+        }
+      });
+
+      const data = response.data?.data;
+      if (data) {
+        cachedReferenceData = data;
+        if (typeof localStorage !== 'undefined') {
+          try {
+            localStorage.setItem('gs_reference_data', JSON.stringify(data));
+          } catch {}
+        }
+      }
+      return data;
+    } catch (err) {
+      logSafeError('fetchReferenceData', err);
+      return undefined;
+    } finally {
+      inFlightReferenceDataPromise = null;
+    }
+  })();
+
+  return inFlightReferenceDataPromise;
 }
 
 export async function fetchTasks(holeId?: number | null, sectionId?: number | null): Promise<HomeTaskUi[]> {
@@ -202,6 +267,56 @@ export async function uploadTaskMediaApi(taskLogId: number, imageFile: File): Pr
 }
 
 const l1KmlCache = new Map<number, Map<number, LatLng[]>>();
+const holeSectionCache = new Map<number, Array<{ id: number; description: string }>>();
+const inFlightHoleAreaPromises = new Map<number, Promise<Map<number, LatLng[]>>>();
+const inFlightHoleSectionsPromises = new Map<number, Promise<Array<{ id: number; description: string }>>>();
+const kmlTextCache = new Map<string, string>();
+
+export function getCachedHoleSections(holeId: number): Array<{ id: number; description: string }> | undefined {
+  return holeSectionCache.get(holeId);
+}
+
+export async function fetchHoleSections(holeId: number): Promise<Array<{ id: number; description: string }>> {
+  if (holeSectionCache.has(holeId)) {
+    return holeSectionCache.get(holeId)!;
+  }
+  if (inFlightHoleSectionsPromises.has(holeId)) {
+    return inFlightHoleSectionsPromises.get(holeId)!;
+  }
+
+  const promise = (async () => {
+    try {
+      const url = `${BASE_URL}/HoleArea?holeId=${holeId}`;
+      const authHeader = getAuthHeader();
+      const response = await axios.get<HoleAreaResponse>(url, {
+        headers: { 'Authorization': authHeader }
+      });
+      if (response.data && response.data.data) {
+        const items = response.data.data;
+        const holeSections = items
+          .map(item => ({ id: item.sectionId, description: item.sectionDescription || '' }))
+          .filter(it => it.id != null);
+        if (holeSections.length > 0) {
+          holeSectionCache.set(holeId, holeSections);
+          return holeSections;
+        }
+      }
+    } catch (e) {
+      // ignore
+    } finally {
+      inFlightHoleSectionsPromises.delete(holeId);
+    }
+    return [];
+  })();
+
+  inFlightHoleSectionsPromises.set(holeId, promise);
+  return promise;
+}
+
+export async function getHoleSectionIds(holeId: number): Promise<number[]> {
+  const sections = await fetchHoleSections(holeId);
+  return sections.map(s => s.id);
+}
 
 const ALLOWED_KML_HOSTS = [
   'golf-course-kharghar-valley.s3.ap-south-1.amazonaws.com',
@@ -215,77 +330,189 @@ function isAllowedKmlHost(urlStr: string): boolean {
     return (
       ALLOWED_KML_HOSTS.includes(u.hostname) ||
       u.hostname.endsWith('.amazonaws.com') ||
-      u.hostname.endsWith('.agreeta.com')
+      u.hostname.endsWith('.agreeta.com') ||
+      u.hostname.includes('s3')
     );
   } catch {
     return false;
   }
 }
 
-export async function fetchHoleAreaPolygons(holeId: number): Promise<Map<number, LatLng[]>> {
+export function getCachedHoleAreaPolygons(holeId: number): Map<number, LatLng[]> | undefined {
   if (l1KmlCache.has(holeId)) {
     return l1KmlCache.get(holeId)!;
   }
 
-  const polygonMap = new Map<number, LatLng[]>();
-  
-  try {
-    const url = `${BASE_URL}/HoleArea?holeId=${holeId}`;
-    const authHeader = getAuthHeader();
-    const response = await axios.get<HoleAreaResponse>(url, {
-      headers: {
-        'Authorization': authHeader
-      }
-    });
-
-    if (response.data && response.data.data) {
-      const items = response.data.data;
-      await Promise.all(items.map(async (item) => {
-        if (item.kmlData?.kmlUrl) {
-          try {
-            const rawKmlUrl = item.kmlData.kmlUrl;
-            if (!isAllowedKmlHost(rawKmlUrl)) {
-              logSafeError('fetchHoleAreaPolygons', new Error(`Untrusted KML host rejected: ${rawKmlUrl}`));
-              return;
-            }
-
-            // Universal server proxy route (bypasses browser CORS across all S3 buckets)
-            const kmlProxyUrl = `/api/kml-proxy?url=${encodeURIComponent(rawKmlUrl)}`;
-
-            let kmlText = '';
-            try {
-              const kmlRes = await axios.get<string>(kmlProxyUrl, { responseType: 'text' });
-              kmlText = kmlRes.data;
-            } catch (proxyErr) {
-              try {
-                const rawRes = await axios.get<string>(rawKmlUrl, { responseType: 'text' });
-                kmlText = rawRes.data;
-              } catch (rawErr) {
-                logSafeError(`KML download for section ${item.sectionId}`, rawErr);
-              }
-            }
-
-            if (kmlText) {
-              const points = parseKMLCoordinates(kmlText);
-              if (points.length > 0) {
-                polygonMap.set(item.sectionId, points);
-              }
-            }
-          } catch (e) {
-            logSafeError(`parseKML (section: ${item.sectionId})`, e);
-          }
+  // Check fast persistent localStorage cache for 0ms instant restoration
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(`gs_kml_${holeId}`);
+      if (raw) {
+        const parsed: Record<string, LatLng[]> = JSON.parse(raw);
+        const map = new Map<number, LatLng[]>();
+        Object.entries(parsed).forEach(([secIdStr, pts]) => {
+          map.set(parseInt(secIdStr, 10), pts);
+        });
+        if (map.size > 0) {
+          l1KmlCache.set(holeId, map);
+          return map;
         }
-      }));
+      }
+    } catch (e) {
+      // ignore
     }
-  } catch (err) {
-    logSafeError(`fetchHoleAreaPolygons (holeId: ${holeId})`, err);
   }
 
-  if (polygonMap.size > 0) {
-    l1KmlCache.set(holeId, polygonMap);
+  // Fallback to sessionStorage
+  if (typeof sessionStorage !== 'undefined') {
+    try {
+      const raw = sessionStorage.getItem(`gs_kml_${holeId}`);
+      if (raw) {
+        const parsed: Record<string, LatLng[]> = JSON.parse(raw);
+        const map = new Map<number, LatLng[]>();
+        Object.entries(parsed).forEach(([secIdStr, pts]) => {
+          map.set(parseInt(secIdStr, 10), pts);
+        });
+        if (map.size > 0) {
+          l1KmlCache.set(holeId, map);
+          return map;
+        }
+      }
+    } catch (e) {
+      // ignore
+    }
   }
 
-  return polygonMap;
+  return undefined;
+}
+
+export async function fetchHoleAreaPolygons(holeId: number): Promise<Map<number, LatLng[]>> {
+  const cached = getCachedHoleAreaPolygons(holeId);
+  if (cached && cached.size > 0) {
+    return cached;
+  }
+
+  // Deduplicate in-flight requests for the same hole
+  if (inFlightHoleAreaPromises.has(holeId)) {
+    return inFlightHoleAreaPromises.get(holeId)!;
+  }
+
+  const promise = (async () => {
+    const polygonMap = new Map<number, LatLng[]>();
+
+    try {
+      const url = `${BASE_URL}/HoleArea?holeId=${holeId}`;
+      const authHeader = getAuthHeader();
+      const response = await axios.get<HoleAreaResponse>(url, {
+        headers: {
+          'Authorization': authHeader
+        }
+      });
+
+      if (response.data && response.data.data) {
+        const items = response.data.data;
+        const holeSections = items
+          .map(item => ({ id: item.sectionId, description: item.sectionDescription || '' }))
+          .filter(it => it.id != null);
+        if (holeSections.length > 0) {
+          holeSectionCache.set(holeId, holeSections);
+        }
+
+        await Promise.all(items.map(async (item) => {
+          if (item.kmlData?.kmlUrl) {
+            try {
+              const rawKmlUrl = item.kmlData.kmlUrl;
+              if (!isAllowedKmlHost(rawKmlUrl)) {
+                logSafeError('fetchHoleAreaPolygons', new Error(`Untrusted KML host rejected: ${rawKmlUrl}`));
+                return;
+              }
+
+              let kmlText = kmlTextCache.get(rawKmlUrl);
+              if (!kmlText) {
+                // Universal server proxy route with fast native fetch
+                const kmlProxyUrl = `/api/kml-proxy?url=${encodeURIComponent(rawKmlUrl)}`;
+                try {
+                  const kmlRes = await fetch(kmlProxyUrl);
+                  if (kmlRes.ok) {
+                    kmlText = await kmlRes.text();
+                  }
+                } catch (proxyErr) {
+                  try {
+                    const rawRes = await fetch(rawKmlUrl);
+                    if (rawRes.ok) {
+                      kmlText = await rawRes.text();
+                    }
+                  } catch (rawErr) {
+                    logSafeError(`KML download for section ${item.sectionId}`, rawErr);
+                  }
+                }
+                if (kmlText) {
+                  kmlTextCache.set(rawKmlUrl, kmlText);
+                }
+              }
+
+              if (kmlText) {
+                const points = parseKMLCoordinates(kmlText);
+                if (points.length > 0) {
+                  polygonMap.set(item.sectionId, points);
+                }
+              }
+            } catch (e) {
+              logSafeError(`parseKML (section: ${item.sectionId})`, e);
+            }
+          }
+        }));
+      }
+    } catch (err) {
+      logSafeError(`fetchHoleAreaPolygons (holeId: ${holeId})`, err);
+    } finally {
+      inFlightHoleAreaPromises.delete(holeId);
+    }
+
+    if (polygonMap.size > 0) {
+      l1KmlCache.set(holeId, polygonMap);
+      const serializable: Record<string, LatLng[]> = {};
+      polygonMap.forEach((pts, secId) => {
+        serializable[String(secId)] = pts;
+      });
+      const jsonStr = JSON.stringify(serializable);
+      if (typeof localStorage !== 'undefined') {
+        try { localStorage.setItem(`gs_kml_${holeId}`, jsonStr); } catch (e) {}
+      }
+      if (typeof sessionStorage !== 'undefined') {
+        try { sessionStorage.setItem(`gs_kml_${holeId}`, jsonStr); } catch (e) {}
+      }
+    }
+
+    return polygonMap;
+  })();
+
+  inFlightHoleAreaPromises.set(holeId, promise);
+  return promise;
+}
+
+const inFlightDatesPromises = new Map<string, Promise<string[]>>();
+const inFlightPointsPromises = new Map<string, Promise<SatelliteGridItem[]>>();
+
+export function getCachedSatelliteDates(
+  holeId: number,
+  sectionId: number | number[] | null,
+  satelliteAnalysisId: number = 19
+): string[] | undefined {
+  const secIdStr = sectionId !== null ? (Array.isArray(sectionId) ? sectionId.join('-') : String(sectionId)) : 'all';
+  const cacheKey = `dates_${holeId}_${secIdStr}_${satelliteAnalysisId}`;
+  return l1DatesCache.get(cacheKey);
+}
+
+export function getCachedSatelliteGridData(
+  holeId: number,
+  sectionId: number | number[] | null,
+  dateStr: string,
+  satelliteAnalysisId: number = 19
+): SatelliteGridItem[] | undefined {
+  const secIdStr = sectionId !== null ? (Array.isArray(sectionId) ? sectionId.join('-') : String(sectionId)) : 'all';
+  const cacheKey = `points_${holeId}_${secIdStr}_${dateStr}_${satelliteAnalysisId}`;
+  return l1PointsCache.get(cacheKey);
 }
 
 export async function fetchSatelliteDates(
@@ -302,56 +529,72 @@ export async function fetchSatelliteDates(
     return l1DatesCache.get(cacheKey)!;
   }
 
-  // 2. Fast Dynamic REST API (resilient section querying)
-  try {
-    const authHeader = getAuthHeader();
-    const defaultSections = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 37];
-    let sectionIdsToQuery: number[] = [];
-    if (sectionId !== null) {
-      sectionIdsToQuery = Array.isArray(sectionId) ? sectionId : [sectionId];
-    } else {
-      sectionIdsToQuery = knownSectionIds && knownSectionIds.length > 0
-        ? Array.from(new Set([...knownSectionIds, ...defaultSections]))
-        : defaultSections;
-    }
-
-    const allDatesSet = new Set<string>();
-
-    await Promise.all(
-      sectionIdsToQuery.map(async (sId) => {
-        try {
-          const url = `${BASE_URL}/HoleArea?holeId=${holeId}&sectionId=${sId}&satelliteAnalysisId=${satelliteAnalysisId}`;
-          const response = await axios.get<SatelliteDatesResponse>(url, {
-            headers: { 'Authorization': authHeader },
-            timeout: 6000
-          });
-
-          const rawData: any = response.data?.data || response.data;
-          const datesList: any[] = rawData?.['satellite Dates'] || rawData?.satelliteDates || (Array.isArray(rawData) ? rawData : []);
-
-          datesList.forEach(item => {
-            if (item && item.date) {
-              const dStr = String(item.date).split('T')[0];
-              if (dStr) allDatesSet.add(dStr);
-            }
-          });
-        } catch (e) {
-          // Ignore individual section date errors
-        }
-      })
-    );
-
-    const dates = Array.from(allDatesSet).sort((a, b) => b.localeCompare(a));
-
-    if (dates.length > 0) {
-      l1DatesCache.set(cacheKey, dates);
-    }
-
-    return dates;
-  } catch (err) {
-    logSafeError('fetchSatelliteDates', err);
-    return [];
+  // Deduplicate in-flight requests
+  if (inFlightDatesPromises.has(cacheKey)) {
+    return inFlightDatesPromises.get(cacheKey)!;
   }
+
+  const promise = (async () => {
+    try {
+      const authHeader = getAuthHeader();
+      let sectionIdsToQuery: number[] = [];
+      if (sectionId !== null) {
+        sectionIdsToQuery = Array.isArray(sectionId) ? sectionId : [sectionId];
+      } else {
+        let holeSecIds = knownSectionIds;
+        if (!holeSecIds || holeSecIds.length === 0) {
+          holeSecIds = await getHoleSectionIds(holeId);
+        }
+        sectionIdsToQuery = holeSecIds || [];
+      }
+
+      if (sectionIdsToQuery.length === 0) {
+        return [];
+      }
+
+      const allDatesSet = new Set<string>();
+
+      await Promise.all(
+        sectionIdsToQuery.map(async (sId) => {
+          try {
+            const url = `${BASE_URL}/HoleArea?holeId=${holeId}&sectionId=${sId}&satelliteAnalysisId=${satelliteAnalysisId}`;
+            const response = await axios.get<SatelliteDatesResponse>(url, {
+              headers: { 'Authorization': authHeader },
+              timeout: 6000
+            });
+
+            const rawData: any = response.data?.data || response.data;
+            const datesList: any[] = rawData?.['satellite Dates'] || rawData?.satelliteDates || (Array.isArray(rawData) ? rawData : []);
+
+            datesList.forEach(item => {
+              if (item && item.date) {
+                const dStr = String(item.date).split('T')[0];
+                if (dStr) allDatesSet.add(dStr);
+              }
+            });
+          } catch (e) {
+            // Ignore individual section date errors
+          }
+        })
+      );
+
+      const dates = Array.from(allDatesSet).sort((a, b) => b.localeCompare(a));
+
+      if (dates.length > 0) {
+        l1DatesCache.set(cacheKey, dates);
+      }
+
+      return dates;
+    } catch (err) {
+      logSafeError('fetchSatelliteDates', err);
+      return [];
+    } finally {
+      inFlightDatesPromises.delete(cacheKey);
+    }
+  })();
+
+  inFlightDatesPromises.set(cacheKey, promise);
+  return promise;
 }
 
 export async function fetchSatelliteGridData(
@@ -369,83 +612,100 @@ export async function fetchSatelliteGridData(
     return l1PointsCache.get(cacheKey)!;
   }
 
-  // 2. Fast Dynamic REST API (strictly querying actual sections)
-  try {
-    const authHeader = getAuthHeader();
-    const defaultSections = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 37];
-    let sectionIdsToQuery: number[] = [];
-    if (sectionId !== null) {
-      sectionIdsToQuery = Array.isArray(sectionId) ? sectionId : [sectionId];
-    } else {
-      sectionIdsToQuery = knownSectionIds && knownSectionIds.length > 0
-        ? Array.from(new Set([...knownSectionIds, ...defaultSections]))
-        : defaultSections;
-    }
-    
-    const allPoints: SatelliteGridItem[] = [];
-
-    await Promise.all(
-      sectionIdsToQuery.map(async (sId) => {
-        try {
-          const url = `${BASE_URL}/HoleArea?holeId=${holeId}&sectionId=${sId}&SSMADate=${dateStr}&satelliteAnalysisId=${satelliteAnalysisId}`;
-          const response = await axios.get<SatelliteGridResponse>(url, {
-            headers: { 'Authorization': authHeader },
-            timeout: 6000
-          });
-
-          const rawData: any = response.data?.data || response.data;
-          const items: any[] = 
-            rawData?.satellitePoints || 
-            rawData?.['satellitePoints'] || 
-            rawData?.['satellite Analysis Details'] || 
-            rawData?.['satellite Dates'] || 
-            (Array.isArray(rawData) ? rawData : []);
-
-          items.forEach((item: any) => {
-            const lat = Number(item.latitude || item.Latitude || item.lat || 0);
-            const lng = Number(item.longitude || item.Longitude || item.lng || 0);
-            const cc = String(item.colour_code || item.ColourCode || item.colourCode || item.colourId || item.colour_id || item.color || '');
-            if (lat !== 0 && lng !== 0 && cc !== '') {
-              allPoints.push({
-                hole_id: holeId,
-                section_id: sId,
-                latitude: lat,
-                longitude: lng,
-                colour_code: cc
-              });
-            }
-          });
-        } catch (e) {
-          // Ignore individual section point errors
-        }
-      })
-    );
-
-    if (allPoints.length > 0) {
-      l1PointsCache.set(cacheKey, allPoints);
-    }
-
-    return allPoints;
-  } catch (err) {
-    logSafeError('fetchSatelliteGridData', err);
-    return [];
+  // Deduplicate in-flight requests
+  if (inFlightPointsPromises.has(cacheKey)) {
+    return inFlightPointsPromises.get(cacheKey)!;
   }
+
+  const promise = (async () => {
+    try {
+      const authHeader = getAuthHeader();
+      let sectionIdsToQuery: number[] = [];
+      if (sectionId !== null) {
+        sectionIdsToQuery = Array.isArray(sectionId) ? sectionId : [sectionId];
+      } else {
+        let holeSecIds = knownSectionIds;
+        if (!holeSecIds || holeSecIds.length === 0) {
+          holeSecIds = await getHoleSectionIds(holeId);
+        }
+        sectionIdsToQuery = holeSecIds || [];
+      }
+
+      if (sectionIdsToQuery.length === 0) {
+        return [];
+      }
+      
+      const allPoints: SatelliteGridItem[] = [];
+
+      await Promise.all(
+        sectionIdsToQuery.map(async (sId) => {
+          try {
+            const url = `${BASE_URL}/HoleArea?holeId=${holeId}&sectionId=${sId}&SSMADate=${dateStr}&satelliteAnalysisId=${satelliteAnalysisId}`;
+            const response = await axios.get<SatelliteGridResponse>(url, {
+              headers: { 'Authorization': authHeader },
+              timeout: 6000
+            });
+
+            const rawData: any = response.data?.data || response.data;
+            const items: any[] = 
+              rawData?.satellitePoints || 
+              rawData?.['satellitePoints'] || 
+              rawData?.['satellite Analysis Details'] || 
+              rawData?.['satellite Dates'] || 
+              (Array.isArray(rawData) ? rawData : []);
+
+            items.forEach((item: any) => {
+              const lat = Number(item.latitude || item.Latitude || item.lat || 0);
+              const lng = Number(item.longitude || item.Longitude || item.lng || 0);
+              const cc = String(item.colour_code || item.ColourCode || item.colourCode || item.colourId || item.colour_id || item.color || '');
+              if (lat !== 0 && lng !== 0 && cc !== '') {
+                allPoints.push({
+                  hole_id: holeId,
+                  section_id: sId,
+                  latitude: lat,
+                  longitude: lng,
+                  colour_code: cc
+                });
+              }
+            });
+          } catch (e) {
+            // Ignore individual section point errors
+          }
+        })
+      );
+
+      if (allPoints.length > 0) {
+        l1PointsCache.set(cacheKey, allPoints);
+      }
+
+      return allPoints;
+    } catch (err) {
+      logSafeError('fetchSatelliteGridData', err);
+      return [];
+    } finally {
+      inFlightPointsPromises.delete(cacheKey);
+    }
+  })();
+
+  inFlightPointsPromises.set(cacheKey, promise);
+  return promise;
 }
 
-export async function prefetchSatelliteData(holeId: number = 1, sectionId?: number | null): Promise<void> {
-  // 1. Parallel pre-warm KML outlines for all 18 holes in background
-  const holeIds = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
-  Promise.all(holeIds.map(hId => fetchHoleAreaPolygons(hId))).catch(() => {});
+export function prefetchAdjacentHole(currentHoleId: number): void {
+  const nextHoleId = (currentHoleId % 18) + 1;
+  const schedule = typeof window !== 'undefined' && 'requestIdleCallback' in window
+    ? (cb: () => void) => (window as any).requestIdleCallback(cb, { timeout: 3000 })
+    : (cb: () => void) => setTimeout(cb, 1000);
 
-  // 2. Prefetch satellite dates & latest grid data for target hole
-  const analysisIds = [19, 20];
-  for (const aId of analysisIds) {
-    fetchSatelliteDates(holeId, sectionId ?? null, aId).then(async (dates) => {
-      if (dates.length > 0) {
-        await fetchSatelliteGridData(holeId, sectionId ?? null, dates[0], aId);
-      }
-    }).catch(() => {});
-  }
+  schedule(() => {
+    if (!l1KmlCache.has(nextHoleId)) {
+      fetchHoleAreaPolygons(nextHoleId).catch(() => {});
+    }
+  });
+}
+
+export async function prefetchSatelliteData(holeId: number = 1): Promise<void> {
+  prefetchAdjacentHole(holeId);
 }
 
 export interface NotificationItem {
@@ -577,6 +837,24 @@ export async function fetchNotificationsApi(): Promise<NotificationItem[]> {
   return localItems;
 }
 
+const l1MowingCache = new Map<string, MowingDirectionDetail[]>();
+const inFlightMowingPromises = new Map<string, Promise<MowingDirectionDetail[]>>();
+
+export function clearMowingCache(): void {
+  l1MowingCache.clear();
+  inFlightMowingPromises.clear();
+}
+
+export function getCachedMowingDirections(
+  holeId: number,
+  sectionId?: number | null,
+  mowingDate?: string
+): MowingDirectionDetail[] | undefined {
+  const dateParam = mowingDate || new Date().toISOString().split('T')[0];
+  const cacheKey = `mow_${holeId}_${sectionId ?? 'all'}_${dateParam}`;
+  return l1MowingCache.get(cacheKey);
+}
+
 /**
  * Fetches mowing directions for a hole and section on a specific date.
  * Matches Android TaskApiService.kt: @GET("api/Mowing/") query holeId, sectionId, mowingDate.
@@ -586,6 +864,7 @@ export async function fetchMowingDirections(
   sectionId?: number | null,
   mowingDate?: string
 ): Promise<MowingDirectionDetail[]> {
+<<<<<<< HEAD
   try {
     const authHeader = getAuthHeader();
     const dateParam = mowingDate || new Date().toISOString().split('T')[0];
@@ -651,7 +930,95 @@ export async function fetchMowingDirections(
   } catch (err) {
     logSafeError('fetchMowingDirections', err);
     return [];
+=======
+  const dateParam = mowingDate || new Date().toISOString().split('T')[0];
+  const cacheKey = `mow_${holeId}_${sectionId ?? 'all'}_${dateParam}`;
+
+  if (l1MowingCache.has(cacheKey)) {
+    return l1MowingCache.get(cacheKey)!;
+>>>>>>> 42f5ccd (Landscaping approach and svg fix)
   }
+
+  if (inFlightMowingPromises.has(cacheKey)) {
+    return inFlightMowingPromises.get(cacheKey)!;
+  }
+
+  const promise = (async () => {
+    try {
+      const authHeader = getAuthHeader();
+
+      const params: Record<string, string | number> = {
+        holeId,
+        mowingDate: dateParam
+      };
+      if (sectionId !== undefined && sectionId !== null) {
+        params.sectionId = sectionId;
+      }
+
+      const queryString = Object.entries(params)
+        .map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`)
+        .join('&');
+
+      let response: any;
+      try {
+        // Primary: Android TaskApiService.kt uses @GET("api/Mowing/")
+        response = await axios.get<any>(`${BASE_URL}/Mowing/?${queryString}`, {
+          headers: { 'Authorization': authHeader },
+          timeout: 8000
+        });
+      } catch (err: any) {
+        if (err?.response?.status === 404 || err?.response?.status === 405 || !err?.response) {
+          response = await axios.get<any>(`${BASE_URL}/Mowing?${queryString}`, {
+            headers: { 'Authorization': authHeader },
+            timeout: 8000
+          });
+        } else {
+          throw err;
+        }
+      }
+
+      const body = response?.data;
+      if (!body) return [];
+
+      const isSuccess = body.status === 1 || body.Status === 1 || response.status === 200;
+      const rawData = body.data || body.Data || body;
+
+      if (isSuccess && rawData) {
+        const rawList =
+          rawData.mowingDirectionDetails ||
+          rawData.MowingDirectionDetails ||
+          rawData.mowingDetails ||
+          rawData.MowingDetails ||
+          (Array.isArray(rawData) ? rawData : []);
+
+        if (Array.isArray(rawList)) {
+          const details = rawList
+            .filter((d: any) => d && (d.mowingDirection || d.MowingDirection || d.direction || d.Direction))
+            .map((d: any) => ({
+              mowingDate: d.mowingDate || d.MowingDate || d.date || d.Date || '',
+              hole: d.hole || d.Hole || d.holeDescription || d.HoleDescription || '',
+              section: d.section || d.Section || d.sectionDescription || d.SectionDescription || '',
+              mowingType: d.mowingType || d.MowingType || '',
+              mowingDirection: d.mowingDirection || d.MowingDirection || d.direction || d.Direction || ''
+            }));
+
+          if (details.length > 0) {
+            l1MowingCache.set(cacheKey, details);
+          }
+          return details;
+        }
+      }
+      return [];
+    } catch (err) {
+      logSafeError('fetchMowingDirections', err);
+      return [];
+    } finally {
+      inFlightMowingPromises.delete(cacheKey);
+    }
+  })();
+
+  inFlightMowingPromises.set(cacheKey, promise);
+  return promise;
 }
 
 /**
@@ -661,9 +1028,11 @@ export async function fetchMowingDirections(
 export async function fetchMowingDirectionsSectionWise(
   holeId: number,
   sectionIds: number[],
-  date: string
+  date: string,
+  rawSections?: Array<{ id: number; description: string }>
 ): Promise<Map<number, MowingDirectionDetail[]>> {
   const bySection = new Map<number, MowingDirectionDetail[]>();
+<<<<<<< HEAD
   const distinctIds = Array.from(new Set(sectionIds)).filter(id => id != null && !isNaN(id));
 
   if (distinctIds.length === 0) {
@@ -673,6 +1042,66 @@ export async function fetchMowingDirectionsSectionWise(
   // Exactly matching Android TaskViewModel.kt:
   // sectionIds.distinct().map { secId -> async { getMowingDirections(holeId, secId, date) } }
   // .filter { (_, details) -> details.isNotEmpty() }.toMap()
+=======
+  let distinctIds = Array.from(new Set(sectionIds)).filter(id => id != null && !isNaN(id));
+
+  // If sectionIds is empty, dynamically retrieve hole sections from cache or API
+  if (distinctIds.length === 0) {
+    const holeSecs = await fetchHoleSections(holeId);
+    if (holeSecs.length > 0) {
+      distinctIds = holeSecs.map(s => s.id);
+    }
+  }
+
+  // 1. Fetch hole-level mowing directions (where sectionId is omitted)
+  // This captures all sections (Tee, Fairway, Green, Approach) if the backend returns at hole level
+  try {
+    const holeWideDetails = await fetchMowingDirections(holeId, null, date);
+    if (holeWideDetails && holeWideDetails.length > 0) {
+      const holeSecs = holeSectionCache.get(holeId) || [];
+      holeWideDetails.forEach(d => {
+        const secDesc = (d.section || '').trim().toLowerCase();
+        if (!secDesc) return;
+
+        // A. Match against rawSections
+        if (rawSections && rawSections.length > 0) {
+          const match = rawSections.find(s => {
+            const desc = s.description.trim().toLowerCase();
+            return desc === secDesc || desc.startsWith(secDesc) || secDesc.startsWith(desc);
+          });
+          if (match) {
+            const list = bySection.get(match.id) || [];
+            if (!list.some(m => m.mowingDirection === d.mowingDirection && m.mowingType === d.mowingType)) {
+              list.push(d);
+            }
+            bySection.set(match.id, list);
+          }
+        }
+
+        // B. Match against distinctIds (the hole's actual sections and polygon IDs)
+        distinctIds.forEach(sId => {
+          const sDesc = (holeSecs.find(h => h.id === sId)?.description ||
+                         rawSections?.find(r => r.id === sId)?.description || '').trim().toLowerCase();
+          if (sDesc && (sDesc === secDesc || sDesc.startsWith(secDesc) || secDesc.startsWith(sDesc))) {
+            const list = bySection.get(sId) || [];
+            if (!list.some(m => m.mowingDirection === d.mowingDirection && m.mowingType === d.mowingType)) {
+              list.push(d);
+            }
+            bySection.set(sId, list);
+          }
+        });
+      });
+    }
+  } catch (e) {
+    // ignore
+  }
+
+  if (distinctIds.length === 0) {
+    return bySection;
+  }
+
+  // 2. Fetch mowing directions in parallel for each section on the hole (matching Android TaskViewModel.kt)
+>>>>>>> 42f5ccd (Landscaping approach and svg fix)
   const results = await Promise.all(
     distinctIds.map(async (secId) => {
       try {
@@ -686,7 +1115,20 @@ export async function fetchMowingDirectionsSectionWise(
 
   results.forEach(({ secId, details }) => {
     if (details && details.length > 0) {
+<<<<<<< HEAD
       bySection.set(secId, details);
+=======
+      const existing = bySection.get(secId) || [];
+      const merged = [...existing];
+      details.forEach(d => {
+        if (!merged.some(m => m.mowingDirection === d.mowingDirection && m.mowingType === d.mowingType)) {
+          merged.push(d);
+        }
+      });
+      bySection.set(secId, merged);
+    } else if (!bySection.has(secId)) {
+      bySection.set(secId, []);
+>>>>>>> 42f5ccd (Landscaping approach and svg fix)
     }
   });
 

@@ -84,12 +84,25 @@ export const App: React.FC = () => {
       } else {
         setSession(stored);
       }
+    } else {
+      setSession(null);
     }
     setIsInitializing(false);
 
     if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
       try { Notification.requestPermission(); } catch (e) {}
     }
+  }, []);
+
+  // Listen for unauthorized 401 events dispatched by apiService
+  useEffect(() => {
+    const handleUnauthorized = (e: any) => {
+      setSession(null);
+      clearSession();
+      showToast(e?.detail?.message || 'Session expired or unauthorized for this environment. Please sign in.');
+    };
+    window.addEventListener('gs_auth_unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('gs_auth_unauthorized', handleUnauthorized);
   }, []);
 
   // 30-minute client idle timer and absolute expiry lifecycle check (B-3)

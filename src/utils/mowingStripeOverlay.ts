@@ -15,7 +15,7 @@ const DARK_UNITS = 25;
 const STRIPE_DARK = '#46923A';
 const STRIPE_LIGHT = '#77C64A';
 
-const MAX_OVERLAY_SIDE_PX = 1024;
+const MAX_OVERLAY_SIDE_PX = 1536;
 const METERS_PER_DEGREE_LAT = 110574.0;
 const METERS_PER_DEGREE_LNG_AT_EQUATOR = 111320.0;
 
@@ -149,11 +149,12 @@ export function createMowingStripeOverlay(
     ctx.rotate(rad);
     ctx.translate(-cx, -cy);
 
-    // Draw stripes along X spanning the rotated bounding box
-    const startX = -diagonal;
-    const endX = geometry.widthPx + diagonal;
-    const startY = -diagonal;
-    const stripeHeight = geometry.heightPx + 2 * diagonal;
+    // Draw stripes centered around (cx, cy) covering the rotated bounds
+    const radius = diagonal;
+    const startX = cx - Math.ceil(radius / pairWidthPx) * pairWidthPx;
+    const endX = cx + radius + pairWidthPx;
+    const startY = cy - radius;
+    const stripeHeight = radius * 2;
 
     for (let x = startX; x < endX; x += pairWidthPx) {
       // Dark green stripe (#46923A)

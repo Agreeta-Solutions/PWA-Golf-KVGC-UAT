@@ -32,6 +32,30 @@ export function axisOf(direction?: string | null): number | null {
 }
 
 /**
+ * Parses all stripe axes from a direction string (supports multiple pairs like "3-9 and 6-12" or "3-9, 6-12").
+ */
+export function extractAxesFromDirection(direction?: string | null): number[] {
+  if (!direction) return [];
+  const digits = (direction.match(/\d+/g) || []).map(Number);
+  if (digits.length === 2) {
+    const ax = axisOf(direction);
+    return ax !== null ? [ax] : [];
+  }
+  const axes: number[] = [];
+  for (let i = 0; i < digits.length - 1; i += 2) {
+    const a = digits[i];
+    const b = digits[i + 1];
+    if (a >= 1 && a <= 12 && b >= 1 && b <= 12 && (a - b + 12) % 12 === 6) {
+      const ax = ((Math.min(a, b) - 1) % 6) + 1;
+      if (!axes.includes(ax)) {
+        axes.push(ax);
+      }
+    }
+  }
+  return axes;
+}
+
+/**
  * Clockwise rotation from north of the stripes for [axis] (12-6 = 0°, 1-7 = 30°, ... 5-11 = 150°).
  */
 export function angleDegrees(axis: number): number {
@@ -60,19 +84,26 @@ function teeNumber(description?: string | null): number {
 export function resolveLayers(details: MowingDirectionDetail[]): number[] {
   const axes: number[] = [];
   for (const d of details) {
-    const ax = axisOf(d.mowingDirection);
-    if (ax !== null && !axes.includes(ax)) {
-      axes.push(ax);
+    const parsed = extractAxesFromDirection(d.mowingDirection);
+    for (const ax of parsed) {
+      if (!axes.includes(ax)) {
+        axes.push(ax);
+      }
     }
   }
   if (axes.length === 0) return [];
 
-  const isDouble = details.some(d => (d.mowingType || '').toLowerCase() === 'double');
+  const isDouble = details.some(d => (d.mowingType || '').toLowerCase().includes('double')) || axes.length >= 2;
+  if (isDouble && axes.length === 1) {
+    const companion = ((axes[0] - 1 + 3) % 6) + 1;
+    axes.push(companion);
+  }
   if (!isDouble || axes.length < 2) return axes.slice(0, 1);
 
   const pair = axes.slice(0, 2);
-  const pairKey = `${pair[0]},${pair[1]}`;
-  if (designedDoublePairs.has(pairKey)) {
+  const pairKey1 = `${pair[0]},${pair[1]}`;
+  const pairKey2 = `${pair[1]},${pair[0]}`;
+  if (designedDoublePairs.has(pairKey1) || designedDoublePairs.has(pairKey2)) {
     return [...pair].sort((x, y) => angleDegrees(x) - angleDegrees(y));
   }
   return pair;

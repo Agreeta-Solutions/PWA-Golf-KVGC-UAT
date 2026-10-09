@@ -206,13 +206,19 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       const targetTask = tasks.find(t => String(t.id) === String(selectedTaskId));
       if (targetTask) {
         setSelectedFilter('ALL');
-        setFilterTaskId(targetTask.id);
+        setFilterTaskId(null);
+        setFilterHoleId(null);
+        setSortMode('All');
         setSelectedTab(targetTask.isCompleted ? 'Completed' : 'Active');
         setExpandedTaskId(targetTask.id);
 
         if (onClearSelectedTaskId) {
           onClearSelectedTaskId();
         }
+
+        setTimeout(() => {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }, 50);
       }
     }
   }, [selectedTaskId, tasks, onClearSelectedTaskId]);
@@ -278,8 +284,19 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     return idB - idA;
   });
 
-  const activeTasks = sortedTasks.filter(t => !t.isCompleted);
-  const completedTasks = sortedTasks.filter(t => t.isCompleted);
+  // When a task is expanded (e.g. redirected from hole view "View Task"), place it on top while keeping all other tasks visible below
+  const orderedTasks = React.useMemo(() => {
+    if (expandedTaskId) {
+      const target = sortedTasks.find(t => String(t.id) === String(expandedTaskId));
+      if (target) {
+        return [target, ...sortedTasks.filter(t => String(t.id) !== String(expandedTaskId))];
+      }
+    }
+    return sortedTasks;
+  }, [sortedTasks, expandedTaskId]);
+
+  const activeTasks = orderedTasks.filter(t => !t.isCompleted);
+  const completedTasks = orderedTasks.filter(t => t.isCompleted);
 
   const activeCount = tasks.filter(task => {
     if (task.isCompleted) return false;

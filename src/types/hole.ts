@@ -3,23 +3,10 @@ export interface HoleIdOption {
   holeName: string;
 }
 
-export const HOLE_OPTIONS: HoleIdOption[] = Array.from({ length: 18 }, (_, i) => ({
-  id: i + 1,
-  holeName: `Hole_${String(i + 1).padStart(2, '0')}`
-}));
-
 export interface GolfSectionOption {
   id: number;
   description: string;
 }
-
-export const GOLF_SECTIONS: GolfSectionOption[] = [
-  { id: 3, description: 'Fairway1' },
-  { id: 4, description: 'Green' },
-  { id: 2, description: 'Rough1' },
-  { id: 1, description: 'Tee1' },
-  { id: 5, description: 'Tee2' }
-];
 
 export interface KmlData {
   kmlId: number;

@@ -42,6 +42,11 @@ function authLoginPlugin(gatewayUser?: string, gatewayPass?: string, dotnetBase?
           const forwarded = req.headers['x-forwarded-for'];
           const clientIp = typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : req.socket?.remoteAddress;
 
+          const clientTarget = req.headers['x-target-api-base'];
+          const targetBase = (typeof clientTarget === 'string' && clientTarget.trim())
+            ? clientTarget.trim().replace(/\/+$/, '').replace(/\/api\/?$/i, '').replace(/\/+$/, '')
+            : (dotnetBase || '').trim().replace(/\/+$/, '').replace(/\/api\/?$/i, '').replace(/\/+$/, '');
+
           let result: any;
           if (url === '/api/auth/login') {
             result = await processLogin({
@@ -50,10 +55,10 @@ function authLoginPlugin(gatewayUser?: string, gatewayPass?: string, dotnetBase?
               deviceId: body.deviceId || 'WEB-PWA-DEV',
               gatewayUser,
               gatewayPass,
-              dotnetBase,
+              dotnetBase: targetBase,
               clientIp
             });
-            console.log(`[auth-middleware] Login attempt for '${body.username}': status=${result?.statusCode}, msg='${result?.body?.message}'`);
+            console.log(`[auth-middleware] Login attempt for '${body.username}' (${targetBase}): status=${result?.statusCode}, msg='${result?.body?.message}'`);
           } else if (url === '/api/auth/change-password') {
             result = await processChangePassword({
               username: body.username,
@@ -62,7 +67,7 @@ function authLoginPlugin(gatewayUser?: string, gatewayPass?: string, dotnetBase?
               confirmPassword: body.confirmPassword,
               gatewayUser,
               gatewayPass,
-              dotnetBase
+              dotnetBase: targetBase
             });
           } else if (url === '/api/auth/forgot-password') {
             result = await processForgotPassword({
@@ -71,7 +76,7 @@ function authLoginPlugin(gatewayUser?: string, gatewayPass?: string, dotnetBase?
               confirmPassword: body.confirmPassword,
               gatewayUser,
               gatewayPass,
-              dotnetBase
+              dotnetBase: targetBase
             });
           }
 
@@ -113,6 +118,7 @@ function authLoginPlugin(gatewayUser?: string, gatewayPass?: string, dotnetBase?
 }
 
 function kmlProxyPlugin() {
+  const kmlCache = new Map<string, string>();
   const handler = async (req: any, res: any, next: any) => {
     const urlStr = req.url || '';
     if (urlStr.startsWith('/api/kml-proxy') && req.method === 'GET') {
@@ -125,12 +131,26 @@ function kmlProxyPlugin() {
           return res.end(JSON.stringify({ status: 0, message: 'Missing url query parameter' }));
         }
 
+        if (kmlCache.has(targetUrl)) {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/vnd.google-earth.kml+xml; charset=utf-8');
+          res.setHeader('Access-Control-Allow-Origin', '*');
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          return res.end(kmlCache.get(targetUrl));
+        }
+
         const parsed = new URL(targetUrl);
         const hostAllowed =
           parsed.hostname.endsWith('.amazonaws.com') ||
-          parsed.hostname.endsWith('.agreeta.com');
+          parsed.hostname.endsWith('.agreeta.com') ||
+          parsed.hostname.includes('s3');
 
-        if (!hostAllowed || !parsed.pathname.endsWith('.kml')) {
+        const isKmlOrXml =
+          parsed.pathname.toLowerCase().endsWith('.kml') ||
+          parsed.pathname.toLowerCase().endsWith('.xml') ||
+          parsed.pathname.toLowerCase().includes('.kml');
+
+        if (!hostAllowed || !isKmlOrXml) {
           res.statusCode = 403;
           res.setHeader('Content-Type', 'application/json');
           return res.end(
@@ -144,6 +164,9 @@ function kmlProxyPlugin() {
         res.setHeader('Access-Control-Allow-Origin', '*');
         res.setHeader('Cache-Control', 'public, max-age=86400');
         const body = await resp.text();
+        if (resp.status === 200 && body) {
+          kmlCache.set(targetUrl, body);
+        }
         return res.end(body);
       } catch (err: any) {
         res.statusCode = 500;
@@ -290,7 +313,8 @@ function dynamicApiProxyPlugin(defaultTarget: string) {
     if (urlStr.startsWith('/api') && !urlStr.startsWith('/api/auth') && !urlStr.startsWith('/api/kml-proxy') && !urlStr.startsWith('/api/weather') && !urlStr.startsWith('/api/disease-images')) {
       try {
         const clientTarget = req.headers['x-target-api-base'];
-        const targetBase = (typeof clientTarget === 'string' && clientTarget.trim() ? clientTarget : defaultTarget).replace(/\/+$/, '');
+        const rawTarget = typeof clientTarget === 'string' && clientTarget.trim() ? clientTarget : defaultTarget;
+        const targetBase = rawTarget.trim().replace(/\/+$/, '').replace(/\/api\/?$/i, '').replace(/\/+$/, '');
         const upstreamUrl = `${targetBase}${urlStr}`;
 
         // Read request body for non-GET/HEAD methods
@@ -315,7 +339,7 @@ function dynamicApiProxyPlugin(defaultTarget: string) {
         const fetchOpts: any = {
           method: req.method,
           headers: forwardHeaders,
-          redirect: 'manual'
+          redirect: 'follow'
         };
         if (bodyBuffer && bodyBuffer.length > 0) {
           fetchOpts.body = bodyBuffer;
@@ -367,7 +391,7 @@ export default defineConfig(({ mode }) => {
     );
   }
 
-  const apiTarget = env.VITE_API_BASE_URL || '';
+  const apiTarget = (env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '').replace(/\/api\/?$/i, '').replace(/\/+$/, '');
   const gatewayUser = env.GATEWAY_USER;
   const gatewayPass = env.GATEWAY_PASS;
 
