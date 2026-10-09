@@ -864,79 +864,11 @@ export async function fetchMowingDirections(
   sectionId?: number | null,
   mowingDate?: string
 ): Promise<MowingDirectionDetail[]> {
-<<<<<<< HEAD
-  try {
-    const authHeader = getAuthHeader();
-    const dateParam = mowingDate || new Date().toISOString().split('T')[0];
-
-    const params: Record<string, string | number> = {
-      holeId,
-      mowingDate: dateParam
-    };
-    if (sectionId !== undefined && sectionId !== null) {
-      params.sectionId = sectionId;
-    }
-
-    const queryString = Object.entries(params)
-      .map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`)
-      .join('&');
-
-    // Matches Android Retrofit @GET("api/Mowing/") with fallback to /Mowing
-    const urlWithSlash = `${BASE_URL}/Mowing/?${queryString}`;
-    let response: any;
-    try {
-      response = await axios.get<any>(urlWithSlash, {
-        headers: { 'Authorization': authHeader },
-        timeout: 8000
-      });
-    } catch (err: any) {
-      if (err?.response?.status === 404 || err?.response?.status === 405) {
-        response = await axios.get<any>(`${BASE_URL}/Mowing?${queryString}`, {
-          headers: { 'Authorization': authHeader },
-          timeout: 8000
-        });
-      } else {
-        throw err;
-      }
-    }
-
-    const body = response?.data;
-    if (!body) return [];
-
-    const isSuccess = body.status === 1 || body.Status === 1;
-    const rawData = body.data || body.Data || body;
-
-    if (isSuccess && rawData) {
-      const rawList =
-        rawData.mowingDirectionDetails ||
-        rawData.MowingDirectionDetails ||
-        rawData.mowingDetails ||
-        rawData.MowingDetails ||
-        (Array.isArray(rawData) ? rawData : []);
-
-      if (Array.isArray(rawList)) {
-        return rawList
-          .filter((d: any) => d && (d.mowingDirection || d.MowingDirection))
-          .map((d: any) => ({
-            mowingDate: d.mowingDate || d.MowingDate || '',
-            hole: d.hole || d.Hole || '',
-            section: d.section || d.Section || '',
-            mowingType: d.mowingType || d.MowingType || '',
-            mowingDirection: d.mowingDirection || d.MowingDirection || ''
-          }));
-      }
-    }
-    return [];
-  } catch (err) {
-    logSafeError('fetchMowingDirections', err);
-    return [];
-=======
   const dateParam = mowingDate || new Date().toISOString().split('T')[0];
   const cacheKey = `mow_${holeId}_${sectionId ?? 'all'}_${dateParam}`;
 
   if (l1MowingCache.has(cacheKey)) {
     return l1MowingCache.get(cacheKey)!;
->>>>>>> 42f5ccd (Landscaping approach and svg fix)
   }
 
   if (inFlightMowingPromises.has(cacheKey)) {
@@ -1032,17 +964,6 @@ export async function fetchMowingDirectionsSectionWise(
   rawSections?: Array<{ id: number; description: string }>
 ): Promise<Map<number, MowingDirectionDetail[]>> {
   const bySection = new Map<number, MowingDirectionDetail[]>();
-<<<<<<< HEAD
-  const distinctIds = Array.from(new Set(sectionIds)).filter(id => id != null && !isNaN(id));
-
-  if (distinctIds.length === 0) {
-    return bySection;
-  }
-
-  // Exactly matching Android TaskViewModel.kt:
-  // sectionIds.distinct().map { secId -> async { getMowingDirections(holeId, secId, date) } }
-  // .filter { (_, details) -> details.isNotEmpty() }.toMap()
-=======
   let distinctIds = Array.from(new Set(sectionIds)).filter(id => id != null && !isNaN(id));
 
   // If sectionIds is empty, dynamically retrieve hole sections from cache or API
@@ -1101,7 +1022,6 @@ export async function fetchMowingDirectionsSectionWise(
   }
 
   // 2. Fetch mowing directions in parallel for each section on the hole (matching Android TaskViewModel.kt)
->>>>>>> 42f5ccd (Landscaping approach and svg fix)
   const results = await Promise.all(
     distinctIds.map(async (secId) => {
       try {
@@ -1115,9 +1035,6 @@ export async function fetchMowingDirectionsSectionWise(
 
   results.forEach(({ secId, details }) => {
     if (details && details.length > 0) {
-<<<<<<< HEAD
-      bySection.set(secId, details);
-=======
       const existing = bySection.get(secId) || [];
       const merged = [...existing];
       details.forEach(d => {
@@ -1128,7 +1045,6 @@ export async function fetchMowingDirectionsSectionWise(
       bySection.set(secId, merged);
     } else if (!bySection.has(secId)) {
       bySection.set(secId, []);
->>>>>>> 42f5ccd (Landscaping approach and svg fix)
     }
   });
 

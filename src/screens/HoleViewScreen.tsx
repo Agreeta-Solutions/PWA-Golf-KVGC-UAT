@@ -493,21 +493,6 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
     setIsLoadingMowing(true);
     setMowingResultReady(false);
 
-<<<<<<< HEAD
-    // Section IDs from KML polygons and rawSections
-    const kmlSecIds = Array.from(kmlPolygons.keys());
-    const rawSecIds = rawSections.map(s => s.id);
-    const combinedIds = Array.from(new Set([...kmlSecIds, ...rawSecIds])).sort((a, b) => a - b);
-
-    if (combinedIds.length === 0) {
-      setMowingBySection(new Map());
-      setMowingResultReady(true);
-      setIsLoadingMowing(false);
-      return;
-    }
-
-    fetchMowingDirectionsSectionWise(selectedHoleId, combinedIds, landscapeSelectedDate)
-=======
     const loadHoleMowing = async () => {
       const candidateSecIds = new Set<number>();
 
@@ -555,7 +540,6 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
     };
 
     loadHoleMowing()
->>>>>>> 42f5ccd (Landscaping approach and svg fix)
       .then((bySec) => {
         if (!isMounted) return;
         setMowingBySection(bySec);
@@ -573,11 +557,7 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
     return () => {
       isMounted = false;
     };
-<<<<<<< HEAD
-  }, [activeLayer, selectedHoleId, kmlPolygons, rawSections, landscapeSelectedDate]);
-=======
   }, [activeLayer, selectedHoleId, kmlSectionKey, landscapeSelectedDate, rawSections, uiSections, tasks]);
->>>>>>> 42f5ccd (Landscaping approach and svg fix)
 
   // Helper to find the section description for any section ID on the current hole
   const getSectionDescription = useCallback((secId: number): string => {
@@ -603,9 +583,6 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
       return new Map();
     }
 
-<<<<<<< HEAD
-  // Compute bottom mowing cards data (matching Android DynamicHoleView.kt lines 132-143)
-=======
     const result = new Map<number, number[]>();
 
     // For every polygon on this hole:
@@ -673,7 +650,6 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
   }, [mowingResultReady, activeLayer, kmlPolygons, mowingBySection, getSectionDescription]);
 
   // Compute bottom mowing cards data (matching Android DynamicHoleView.kt & LandscapeMowingScreen.kt)
->>>>>>> 42f5ccd (Landscaping approach and svg fix)
   interface MowingSectionCardData {
     sectionId: number;
     title: string;
@@ -685,29 +661,6 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
   const mowingCards = useMemo<MowingSectionCardData[]>(() => {
     if (activeLayer !== 'LANDSCAPE' || mowingBySection.size === 0) return [];
 
-<<<<<<< HEAD
-    // Directly maps over mowingBySection entries from API (no hardcoded fallback cards)
-    return Array.from(mowingBySection.entries())
-      .sort(([a], [b]) => a - b)
-      .filter(([_, details]) => details && details.length > 0)
-      .map(([sectionId, details]) => {
-        const first = details[0];
-        const rawSec = rawSections.find(s => s.id === sectionId);
-        const title = first.section || rawSec?.description || `Section ${sectionId}`;
-        const directions = details
-          .map(d => (d.mowingDirection || '').replace(/\s+to\s+/i, ' - '))
-          .filter(Boolean);
-
-        return {
-          sectionId,
-          title,
-          directions: directions.length > 0 ? directions : ['-'],
-          date: formatMowingDate(first.mowingDate || landscapeSelectedDate),
-          isSelected: selectedMowingSectionId === sectionId
-        };
-      });
-  }, [activeLayer, mowingBySection, selectedMowingSectionId, rawSections, landscapeSelectedDate, formatMowingDate]);
-=======
     const cachedHoleSecs = getCachedHoleSections(selectedHoleId) || [];
     const secIdToName = new Map<number, string>();
 
@@ -849,7 +802,6 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
     landscapeSelectedDate,
     formatMowingDate
   ]);
->>>>>>> 42f5ccd (Landscaping approach and svg fix)
 
   // Native GroundOverlays for mowing stripe patterns (LANDSCAPE layer)
   useEffect(() => {
