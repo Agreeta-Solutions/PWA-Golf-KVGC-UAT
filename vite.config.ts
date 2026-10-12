@@ -196,7 +196,7 @@ function weatherProxyPlugin(openMeteoApiKey?: string) {
         const u = new URL(urlStr, 'http://localhost');
         const lat = u.searchParams.get('latitude') || '19.0356';
         const lng = u.searchParams.get('longitude') || '73.0699';
-        const openMeteoUrl = `https://customer-api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,surface_pressure,wind_speed_10m,weather_code,is_day&hourly=temperature_2m,relative_humidity_2m,precipitation_probability,precipitation,wind_speed_10m,weather_code,is_day,et0_fao_evapotranspiration,evapotranspiration&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max,precipitation_sum,et0_fao_evapotranspiration&timezone=auto&forecast_days=6&apikey=${openMeteoApiKey || ''}`;
+        const openMeteoUrl = `https://customer-api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,surface_pressure,wind_speed_10m,weather_code,is_day&hourly=temperature_2m,relative_humidity_2m,precipitation_probability,precipitation,wind_speed_10m,weather_code,is_day,et0_fao_evapotranspiration,evapotranspiration,soil_temperature_6cm&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max,precipitation_sum,et0_fao_evapotranspiration&timezone=auto&forecast_days=6&apikey=${openMeteoApiKey || ''}`;
 
         const resp = await fetch(openMeteoUrl);
         res.statusCode = resp.status;

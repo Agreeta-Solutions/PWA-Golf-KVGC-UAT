@@ -47,6 +47,56 @@ export const DISEASE_CONDITIONS: DiseaseCondition[] = [
   { name: 'Annual Bluegrass Weevil', minTemp: 10.0, maxTemp: 32.0, minHumidity: 55.0, minSoilTemp: 12.0, isPest: true }
 ];
 
+export interface DailyRiskInputs {
+  /** 24 h average of hourly temperature_2m (°C) */
+  temp: number;
+  /** 24 h average of hourly relative_humidity_2m (%) */
+  humidity: number;
+  /** 24 h average of hourly soil_temperature_6cm (°C) */
+  soilTemp: number;
+}
+
+interface HourlySeries {
+  time: string[];
+  temperature_2m?: (number | null)[];
+  relative_humidity_2m?: (number | null)[];
+  soil_temperature_6cm?: (number | null)[];
+}
+
+function averageOf(values: Array<number | null | undefined>): number | null {
+  const valid = values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  return valid.length > 0 ? valid.reduce((sum, v) => sum + v, 0) / valid.length : null;
+}
+
+/**
+ * 24-hour averages used for pest & disease risk, from the hourly Open-Meteo series for one
+ * calendar day (course-local, `YYYY-MM-DD`):
+ *   temp     = avg(valid hourly temperature_2m)
+ *   humidity = avg(valid hourly relative_humidity_2m)
+ *   soilTemp = avg(valid hourly soil_temperature_6cm)
+ * Missing / null hours are skipped. Returns null for any value with no valid hours that day.
+ */
+export function dailyAverages(
+  hourly: HourlySeries | undefined,
+  date: string
+): { temp: number | null; humidity: number | null; soilTemp: number | null } {
+  const empty = { temp: null, humidity: null, soilTemp: null };
+  if (!hourly?.time?.length || !date) return empty;
+
+  const idx: number[] = [];
+  hourly.time.forEach((t, i) => {
+    if (t.startsWith(date)) idx.push(i);
+  });
+  if (idx.length === 0) return empty;
+
+  const pick = (series?: (number | null)[]) => idx.map(i => series?.[i]);
+  return {
+    temp: averageOf(pick(hourly.temperature_2m)),
+    humidity: averageOf(pick(hourly.relative_humidity_2m)),
+    soilTemp: averageOf(pick(hourly.soil_temperature_6cm))
+  };
+}
+
 /**
  * Evaluates weather metrics against conditions.
  * Rule: if 2 or more conditions match -> High Risk, else Low Risk.

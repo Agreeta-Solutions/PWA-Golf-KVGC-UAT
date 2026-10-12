@@ -15,6 +15,7 @@ import {
 } from '../services/weatherService';
 import {
   evaluateRisks,
+  dailyAverages,
   type DiseaseRiskItem
 } from '../utils/diseaseRiskEngine';
 import { getAdvisoryByName, type AdvisoryItem } from '../services/advisoryService';
@@ -102,10 +103,38 @@ export const AISummaryScreen: React.FC = () => {
   const pressureVal = current?.surface_pressure ? Math.round(current.surface_pressure) : 1012;
   const windVal = current?.wind_speed_10m ? Math.round(current.wind_speed_10m) : 5;
 
-  const soilTempVal = Number((tempVal + 2.0).toFixed(1));
+  // Pest & disease inputs: 24 h averages of today's hourly values (course-local day).
+  // Falls back to the current reading for any value with no hourly data.
+  const riskInputs = useMemo(() => {
+    const today = current?.time?.slice(0, 10) || daily?.time?.[0] || '';
+    const avg = dailyAverages(weatherData?.hourly, today);
+    return {
+      temp: avg.temp ?? tempVal,
+      humidity: avg.humidity ?? Number(humidityVal),
+      soilTemp: avg.soilTemp ?? tempVal
+    };
+  }, [weatherData?.hourly, current?.time, daily?.time, tempVal, humidityVal]);
 
   const uvIndexVal = daily?.uv_index_max?.[0] ?? 7.5;
   const etVal = daily?.et0_fao_evapotranspiration?.[0] ?? 4.2;
+
+  // EV: today's actual evapotranspiration (mm) = sum of today's hourly `evapotranspiration`
+  // (course-local day). null when no hourly values are available.
+  const evVal = useMemo<number | null>(() => {
+    const hourly = weatherData?.hourly;
+    const today = current?.time?.slice(0, 10) || daily?.time?.[0] || '';
+    if (!hourly?.time?.length || !hourly.evapotranspiration || !today) return null;
+    let total = 0;
+    let count = 0;
+    hourly.time.forEach((t, i) => {
+      const v = hourly.evapotranspiration?.[i];
+      if (t.startsWith(today) && typeof v === 'number' && Number.isFinite(v)) {
+        total += v;
+        count++;
+      }
+    });
+    return count > 0 ? total : null;
+  }, [weatherData?.hourly, current?.time, daily?.time]);
 
   const sunriseTime = useMemo(() => {
     const sr = daily?.sunrise?.[0];
@@ -121,8 +150,8 @@ export const AISummaryScreen: React.FC = () => {
 
   // Evaluated Disease & Pest Risks
   const evaluatedRisks = useMemo(() => {
-    return evaluateRisks(tempVal, Number(humidityVal), soilTempVal);
-  }, [tempVal, humidityVal, soilTempVal]);
+    return evaluateRisks(riskInputs.temp, riskInputs.humidity, riskInputs.soilTemp);
+  }, [riskInputs]);
 
   const highRiskDiseases = useMemo(() => evaluatedRisks.filter(r => r.isHighRisk), [evaluatedRisks]);
   const lowRiskDiseases = useMemo(() => evaluatedRisks.filter(r => !r.isHighRisk), [evaluatedRisks]);
@@ -434,6 +463,11 @@ export const AISummaryScreen: React.FC = () => {
                   value={`${etVal.toFixed(1)}mm`}
                   label="ET0"
                 />
+                <MetricTile
+                  iconSrc="/assets/weather/ic_precipitation.png"
+                  value={evVal !== null ? `${evVal.toFixed(1)}mm` : '--'}
+                  label="EV"
+                />
               </div>
             </div>
 
@@ -523,20 +557,20 @@ export const AISummaryScreen: React.FC = () => {
             <div style={{ display: 'flex', gap: 8, width: '100%' }}>
               <PestGaugeMetricCard
                 title="AVERAGE TEMP"
-                valueText={`${Math.round(tempVal)}°C`}
-                progress={tempVal / 50.0}
+                valueText={`${Math.round(riskInputs.temp)}°C`}
+                progress={riskInputs.temp / 50.0}
                 gaugeColor="#FF9800"
               />
               <PestGaugeMetricCard
                 title="AVERAGE HUMIDITY"
-                valueText={`${Math.round(Number(humidityVal))}%`}
-                progress={Number(humidityVal) / 100.0}
+                valueText={`${Math.round(riskInputs.humidity)}%`}
+                progress={riskInputs.humidity / 100.0}
                 gaugeColor="#2979FF"
               />
               <PestGaugeMetricCard
-                title="SOIL TEMP"
-                valueText={`${Math.round(soilTempVal)}°C`}
-                progress={soilTempVal / 50.0}
+                title="AVERAGE SOIL TEMP"
+                valueText={`${Math.round(riskInputs.soilTemp)}°C`}
+                progress={riskInputs.soilTemp / 50.0}
                 gaugeColor="#00E676"
               />
             </div>

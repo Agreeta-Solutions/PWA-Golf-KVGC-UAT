@@ -22,6 +22,8 @@ export interface HourlyWeather {
   weather_code: number[];
   is_day?: number[];
   et0_fao_evapotranspiration?: number[];
+  evapotranspiration?: (number | null)[];
+  soil_temperature_6cm?: (number | null)[];
 }
 
 export interface DailyWeather {
@@ -103,7 +105,7 @@ export async function fetchWeatherForecast(lat?: number, lng?: number): Promise<
     latitude: String(latitude),
     longitude: String(longitude),
     current: 'temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,surface_pressure,wind_speed_10m,weather_code,is_day',
-    hourly: 'temperature_2m,relative_humidity_2m,precipitation_probability,precipitation,wind_speed_10m,weather_code,is_day,et0_fao_evapotranspiration,evapotranspiration',
+    hourly: 'temperature_2m,relative_humidity_2m,precipitation_probability,precipitation,wind_speed_10m,weather_code,is_day,et0_fao_evapotranspiration,evapotranspiration,soil_temperature_6cm',
     daily: 'weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max,precipitation_sum,et0_fao_evapotranspiration',
     timezone: 'auto',
     forecast_days: '6',
