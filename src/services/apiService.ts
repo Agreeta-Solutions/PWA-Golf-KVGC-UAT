@@ -6,6 +6,7 @@ import { compressImage } from '../utils/imageUtils';
 import { getStoredSession, clearSession } from './authService';
 import { makeBasicAuthHeader } from '../utils/crypto';
 import { logSafeError } from '../utils/logger';
+import { latestEntryPerSection } from '../utils/mowingPatternResolver';
 
 // Always use local proxies to prevent CORS issues
 const BASE_URL = '/api';
@@ -844,7 +845,19 @@ export async function fetchNotificationsApi(): Promise<NotificationItem[]> {
   return localItems;
 }
 
-const l1MowingCache = new Map<string, MowingDirectionDetail[]>();
+// Mowing directions can change from the dashboard at any time, so cached results expire.
+const MOWING_CACHE_TTL_MS = 2 * 60 * 1000;
+const l1MowingCache = new Map<string, { details: MowingDirectionDetail[]; at: number }>();
+
+function readMowingCache(cacheKey: string): MowingDirectionDetail[] | undefined {
+  const hit = l1MowingCache.get(cacheKey);
+  if (!hit) return undefined;
+  if (Date.now() - hit.at > MOWING_CACHE_TTL_MS) {
+    l1MowingCache.delete(cacheKey);
+    return undefined;
+  }
+  return hit.details;
+}
 const inFlightMowingPromises = new Map<string, Promise<MowingDirectionDetail[]>>();
 
 export function getCachedMowingDirections(
@@ -854,7 +867,7 @@ export function getCachedMowingDirections(
 ): MowingDirectionDetail[] | undefined {
   const dateParam = mowingDate || new Date().toISOString().split('T')[0];
   const cacheKey = `mow_${holeId}_${sectionId ?? 'all'}_${dateParam}`;
-  return l1MowingCache.get(cacheKey);
+  return readMowingCache(cacheKey);
 }
 
 /**
@@ -869,8 +882,9 @@ export async function fetchMowingDirections(
   const dateParam = mowingDate || new Date().toISOString().split('T')[0];
   const cacheKey = `mow_${holeId}_${sectionId ?? 'all'}_${dateParam}`;
 
-  if (l1MowingCache.has(cacheKey)) {
-    return l1MowingCache.get(cacheKey)!;
+  const cached = readMowingCache(cacheKey);
+  if (cached) {
+    return cached;
   }
 
   if (inFlightMowingPromises.has(cacheKey)) {
@@ -926,9 +940,13 @@ export async function fetchMowingDirections(
           (Array.isArray(rawData) ? rawData : []);
 
         if (Array.isArray(rawList)) {
-          const details = rawList
+          const toNum = (v: any): number | undefined =>
+            v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v) : undefined;
+          const allEntries: MowingDirectionDetail[] = rawList
             .filter((d: any) => d && (d.mowingDirection || d.MowingDirection || d.direction || d.Direction))
             .map((d: any) => ({
+              id: toNum(d.id ?? d.Id ?? d.mowingId ?? d.MowingId),
+              mowingDetailId: toNum(d.mowingDetailId ?? d.MowingDetailId),
               mowingDate: d.mowingDate || d.MowingDate || d.date || d.Date || '',
               hole: d.hole || d.Hole || d.holeDescription || d.HoleDescription || '',
               section: d.section || d.Section || d.sectionDescription || d.SectionDescription || '',
@@ -936,8 +954,11 @@ export async function fetchMowingDirections(
               mowingDirection: d.mowingDirection || d.MowingDirection || d.direction || d.Direction || ''
             }));
 
+          // The API keeps every earlier save; only the newest entry per section is current.
+          const details = latestEntryPerSection(allEntries);
+
           if (details.length > 0) {
-            l1MowingCache.set(cacheKey, details);
+            l1MowingCache.set(cacheKey, { details, at: Date.now() });
           }
           return details;
         }

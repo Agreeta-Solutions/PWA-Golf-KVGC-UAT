@@ -99,3 +99,32 @@ export interface SectionMowingInput {
   details?: MowingDirectionDetail[];
 }
 
+/**
+ * Keeps only the newest mowing entry: the records with the highest `id`.
+ * Each save from the dashboard creates a new entry (id) and older entries stay in the API
+ * response; both directions of a double cut share one id. Records are returned unchanged when
+ * none carries an id.
+ */
+export function latestEntryOnly<T extends { id?: number }>(details: T[]): T[] {
+  const ids = details
+    .map(d => d.id)
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  if (ids.length === 0) return details;
+  const maxId = Math.max(...ids);
+  return details.filter(d => d.id === maxId);
+}
+
+/**
+ * Applies [latestEntryOnly] separately for each section, so a response that covers several
+ * sections keeps the newest entry of every section.
+ */
+export function latestEntryPerSection<T extends { id?: number; section?: string }>(details: T[]): T[] {
+  const bySection = new Map<string, T[]>();
+  for (const d of details) {
+    const key = (d.section || '').trim().toLowerCase();
+    const list = bySection.get(key) || [];
+    list.push(d);
+    bySection.set(key, list);
+  }
+  return Array.from(bySection.values()).flatMap(list => latestEntryOnly(list));
+}

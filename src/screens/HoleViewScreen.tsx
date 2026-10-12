@@ -22,7 +22,7 @@ import { computeBaseGridCellsForSection, colorBaseGridCells } from '../utils/gri
 import type { BaseGridCell } from '../utils/gridGenerator';
 import { logSafeError } from '../utils/logger';
 import { ChevronDown, ChevronUp, Layers, Crosshair, Calendar } from 'lucide-react';
-import { resolveLayers } from '../utils/mowingPatternResolver';
+import { resolveLayers, latestEntryOnly } from '../utils/mowingPatternResolver';
 import { createMowingStripeOverlay, createSolidSectionOverlay, computePolygonBounds } from '../utils/mowingStripeOverlay';
 import { getActiveCourseInfo } from '../services/weatherService';
 import { AndroidDatePickerDialog } from '../components/AndroidDatePickerDialog';
@@ -596,7 +596,8 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
       if (cat.toLowerCase().includes('rough')) return;
 
       // 1. Direct mowing details for this sectionId
-      let details: MowingDirectionDetail[] = mowingBySection.get(secId) || [];
+      // Copy so the fallbacks below never modify the shared mowingBySection data
+      let details: MowingDirectionDetail[] = [...(mowingBySection.get(secId) || [])];
 
       // 2. If no direct details, resolve from canonical category across mowingBySection
       if (details.length === 0 && cat) {
@@ -641,7 +642,8 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
 
       // Resolve axes for this polygon
       if (details.length > 0) {
-        const axes = resolveLayers(details);
+        // Only the newest dashboard entry is current (older saves stay in the API response)
+        const axes = resolveLayers(latestEntryOnly(details));
         if (axes.length > 0) {
           result.set(secId, axes);
         }
@@ -780,7 +782,9 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
 
     // 3. Build card data for each category
     const cards: MowingSectionCardData[] = [];
-    categoryMap.forEach(({ title, primarySectionId, details }) => {
+    categoryMap.forEach(({ title, primarySectionId, details: allDetails }) => {
+      // One card per category shows only its newest dashboard entry, matching the dashboard
+      const details = latestEntryOnly(allDetails);
       const directions: string[] = [];
       details.forEach((d) => {
         const raw = d.mowingDirection || '';

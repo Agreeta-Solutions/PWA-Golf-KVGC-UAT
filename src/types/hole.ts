@@ -32,6 +32,10 @@ export interface HoleAreaResponse {
 export type HoleViewLayer = 'SATELLITE' | 'MOISTURE' | 'VEG_STRESS' | 'LANDSCAPE';
 
 export interface MowingDirectionDetail {
+  /** Mowing entry id: one per save from the dashboard (both directions of a double cut share it). Higher = newer. */
+  id?: number;
+  /** Id of this individual direction within the entry. */
+  mowingDetailId?: number;
   mowingDate: string;
   hole: string;
   section: string;
