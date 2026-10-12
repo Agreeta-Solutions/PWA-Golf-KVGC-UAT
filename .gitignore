@@ -32,3 +32,9 @@ lambda/
 
 # Local working files
 Claude outputs/
+
+# Zip archives
+*.zip
+
+# Zip archives
+*.zip
