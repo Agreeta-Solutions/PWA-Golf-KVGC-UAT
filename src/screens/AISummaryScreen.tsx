@@ -18,6 +18,7 @@ import {
   dailyAverages,
   type DiseaseRiskItem
 } from '../utils/diseaseRiskEngine';
+import { courseNow } from '../utils/courseTime';
 import { getAdvisoryByName, type AdvisoryItem } from '../services/advisoryService';
 import { PestGaugeMetricCard } from '../components/weather/PestGaugeMetricCard';
 import { DiseaseAdvisoryDialog } from '../components/weather/DiseaseAdvisoryDialog';
@@ -33,8 +34,8 @@ export const AISummaryScreen: React.FC = () => {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string>('');
 
-  // Clock state for dynamic live time display
-  const [currentTime, setCurrentTime] = useState<Date>(new Date());
+  // Live clock showing course-local time (e.g. Melbourne), not the viewer's browser time
+  const [clock, setClock] = useState(() => courseClockText());
 
   // Dialog selection state
   const [selectedRiskItem, setSelectedRiskItem] = useState<DiseaseRiskItem | null>(null);
@@ -63,12 +64,31 @@ export const AISummaryScreen: React.FC = () => {
   // Active course information
   const courseInfo = useMemo(() => getActiveCourseInfo(), []);
 
-  // Update clock every 10 seconds
+  // Tick every second so the minute rolls over promptly; React skips the re-render when the
+  // text is unchanged. Paused while the app is hidden and repainted on return.
   useEffect(() => {
-    const timer = setInterval(() => {
-      setCurrentTime(new Date());
-    }, 10000);
-    return () => clearInterval(timer);
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const tick = () =>
+      setClock(prev => {
+        const next = courseClockText();
+        return prev.date === next.date && prev.time === next.time ? prev : next;
+      });
+    const start = () => {
+      if (timer) return;
+      tick();
+      timer = setInterval(tick, 1000);
+    };
+    const stop = () => {
+      if (timer) clearInterval(timer);
+      timer = null;
+    };
+    const onVisibility = () => (document.hidden ? stop() : start());
+    start();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      stop();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, []);
 
   // Load weather data
@@ -159,26 +179,8 @@ export const AISummaryScreen: React.FC = () => {
   const visibleHighRisk = isHighRiskExpanded ? highRiskDiseases : highRiskDiseases.slice(0, 3);
   const visibleLowRisk = isLowRiskExpanded ? lowRiskDiseases : lowRiskDiseases.slice(0, 3);
 
-  // Formatted date and time strings
-  const formattedDate = useMemo(() => {
-    try {
-      return currentTime.toLocaleDateString('en-US', {
-        weekday: 'long',
-        month: 'short',
-        day: 'numeric'
-      });
-    } catch {
-      return 'Today';
-    }
-  }, [currentTime]);
-
-  const formattedTime = useMemo(() => {
-    try {
-      return currentTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-    } catch {
-      return '12:00';
-    }
-  }, [currentTime]);
+  const formattedDate = clock.date;
+  const formattedTime = clock.time;
 
   const handleCardClick = (disease: DiseaseRiskItem) => {
     const adv = getAdvisoryByName(disease.name);
@@ -788,6 +790,20 @@ export const AISummaryScreen: React.FC = () => {
     </div>
   );
 };
+
+/** Hero clock text in course time: e.g. { date: 'Wednesday, Oct 14', time: '22:39' }. */
+function courseClockText(): { date: string; time: string } {
+  const now = courseNow();
+  let date = 'Today';
+  let time = '--:--';
+  try {
+    date = now.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' });
+    time = now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
+  } catch {
+    /* keep fallbacks */
+  }
+  return { date, time };
+}
 
 interface MetricTileProps {
   iconSrc: string;

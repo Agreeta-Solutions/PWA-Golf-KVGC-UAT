@@ -1,4 +1,5 @@
 import { getStoredSession } from './authService';
+import { setCourseTz, courseHourKey } from '../utils/courseTime';
 
 export interface CurrentWeather {
   time: string;
@@ -124,7 +125,9 @@ export async function fetchWeatherForecast(lat?: number, lng?: number): Promise<
       }
     });
     if (res.ok) {
-      return await res.json();
+      const data: WeatherApiResponse = await res.json();
+      setCourseTz(data?.timezone);
+      return data;
     }
   } catch (directErr) {
     console.warn('Direct Open-Meteo fetch encountered network issue, trying local proxy fallback...', directErr);
@@ -139,7 +142,9 @@ export async function fetchWeatherForecast(lat?: number, lng?: number): Promise<
       }
     });
     if (proxyRes.ok) {
-      return await proxyRes.json();
+      const data: WeatherApiResponse = await proxyRes.json();
+      setCourseTz(data?.timezone);
+      return data;
     }
     throw new Error(`Weather proxy returned HTTP ${proxyRes.status}`);
   } catch (proxyErr: any) {
@@ -148,23 +153,17 @@ export async function fetchWeatherForecast(lat?: number, lng?: number): Promise<
 }
 
 /**
- * Extracts upcoming 5 hourly slots starting from the current hour, matching Android AISummaryScreen logic.
+ * Extracts upcoming 5 hourly slots starting from the current course hour, matching Android AISummaryScreen logic.
+ * Open-Meteo hourly.time values are course-local wall-clock strings ("2026-10-14T22:00", no offset), so they are
+ * compared and displayed as strings against the course clock — never parsed with new Date(), which would read
+ * them in the browser's timezone.
  */
 export function extractNext5Hours(hourly?: HourlyWeather): HourlyForecastItem[] {
   if (!hourly || !hourly.time || hourly.time.length === 0) return [];
 
-  const now = new Date();
-  const nowMs = now.getTime();
-
-  // Find index closest to current hour (not before now - 59 mins)
-  let startIndex = hourly.time.findIndex(isoTime => {
-    const itemDate = new Date(isoTime);
-    return itemDate.getTime() >= (nowMs - 59 * 60 * 1000);
-  });
-
-  if (startIndex === -1) {
-    startIndex = 0;
-  }
+  const nowKey = courseHourKey(); // 'YYYY-MM-DDTHH' at the course
+  let startIndex = hourly.time.findIndex(t => t.slice(0, 13) >= nowKey);
+  if (startIndex === -1) startIndex = 0;
 
   const items: HourlyForecastItem[] = [];
   const total = hourly.time.length;
@@ -172,19 +171,12 @@ export function extractNext5Hours(hourly?: HourlyWeather): HourlyForecastItem[] 
   for (let i = 0; i < 5 && (startIndex + i) < total; i++) {
     const idx = startIndex + i;
     const isoTime = hourly.time[idx];
-    let hourFormatted = '';
-    try {
-      const d = new Date(isoTime);
-      hourFormatted = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-    } catch {
-      hourFormatted = isoTime.includes('T') ? isoTime.split('T')[1].slice(0, 5) : isoTime;
-    }
-
+    const hourText = isoTime.includes('T') ? isoTime.split('T')[1].slice(0, 5) : isoTime;
     const temp = Math.round(hourly.temperature_2m[idx] ?? 30);
     const code = hourly.weather_code[idx] ?? 0;
 
     items.push({
-      hourText: hourFormatted,
+      hourText,
       tempText: `${temp}°C`,
       weatherCode: code
     });
