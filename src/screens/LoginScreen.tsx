@@ -137,6 +137,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
     }
   };
 
+  const configuredEnvBase = (import.meta.env.VITE_API_BASE_URL as string)?.trim() || '';
+  const isRacvCourse = configuredEnvBase ? configuredEnvBase.toLowerCase().includes('racv') : false;
+
   const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     let hasErr = false;
@@ -194,7 +197,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
           <span>
             {authMode === 'login' && 'Login to'}
             {authMode === 'change_password' && 'Change Password'}
-            {authMode === 'forgot_password' && 'Forgot Password'}
+            {!isRacvCourse && authMode === 'forgot_password' && 'Forgot Password'}
           </span>
           {authMode === 'login' && (
             <img src={logoSvg} alt="GroundSense" className="login-logo" />
@@ -246,8 +249,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
               {isLoading ? 'Logging in...' : 'Login'}
             </button>
 
-            {/* Left side: Change Password | Right side: Forgot Password */}
-            <div className="login-links-row">
+            {/* Left side: Change Password | Right side: Forgot Password (hidden on RACV, shown on Kharghar, Pune, etc.) */}
+            <div className="login-links-row" style={isRacvCourse ? { justifyContent: 'center' } : undefined}>
               <button
                 type="button"
                 className="auth-link-button"
@@ -256,14 +259,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
               >
                 Change Password
               </button>
-              <button
-                type="button"
-                className="auth-link-button"
-                onClick={() => switchMode('forgot_password')}
-                disabled={isLoading}
-              >
-                Forgot Password?
-              </button>
+              {!isRacvCourse && (
+                <button
+                  type="button"
+                  className="auth-link-button"
+                  onClick={() => switchMode('forgot_password')}
+                  disabled={isLoading}
+                >
+                  Forgot Password?
+                </button>
+              )}
             </div>
 
             {errorMessage && (
@@ -382,8 +387,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
           </form>
         )}
 
-        {/* --- 3. FORGOT PASSWORD FORM --- */}
-        {authMode === 'forgot_password' && (
+        {/* --- 3. FORGOT PASSWORD FORM (Hidden on RACV, active for Kharghar, Pune, etc.) --- */}
+        {!isRacvCourse && authMode === 'forgot_password' && (
           <form onSubmit={handleForgotPasswordSubmit} style={{ width: '100%' }}>
             <div style={{ marginBottom: 14 }}>
               <div className="pill-input-container">
@@ -467,36 +472,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
             )}
           </form>
         )}
-
-        {/* Active Golf Course Environment Badge */}
-        <div style={{
-          marginTop: 16,
-          padding: '4px 10px',
-          borderRadius: 12,
-          backgroundColor: 'rgba(0, 0, 0, 0.04)',
-          fontSize: 11,
-          color: '#555',
-          textAlign: 'center',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          gap: 6
-        }}>
-          <span style={{ width: 6, height: 6, borderRadius: '50%', backgroundColor: '#2E7D32' }} />
-          <span>Connected: <strong style={{ color: '#1B5E20' }}>{(() => {
-            const configuredEnvBase = (import.meta.env.VITE_API_BASE_URL as string)?.trim() || '';
-            if (configuredEnvBase.includes('RACV')) return 'RACV Dev';
-            if (configuredEnvBase.includes('Kharghar') && configuredEnvBase.includes('UAT')) return 'Kharghar UAT';
-            if (configuredEnvBase.includes('Kharghar')) return 'Kharghar Dev';
-            if (configuredEnvBase.includes('Dirab') && configuredEnvBase.includes('UAT')) return 'Dirab UAT';
-            if (configuredEnvBase.includes('Dirab')) return 'Dirab Dev';
-            if (configuredEnvBase.includes('UAT')) return 'RACV Healesville Country Club UAT';
-            if (configuredEnvBase.includes('Staging')) return 'Staging';
-            if (configuredEnvBase.includes('WebAPI_Dev')) return 'RACV Healesville Country Club Dev';
-            if (configuredEnvBase.endsWith('WebAPI')) return 'Production';
-            return configuredEnvBase ? (configuredEnvBase.replace(/^https?:\/\//, '').split('/')[1] || 'Default') : 'Default';
-          })()}</strong></span>
-        </div>
       </div>
     </div>
   );

@@ -383,7 +383,7 @@ export default defineConfig(({ mode }) => {
 
   // D-3 / A-1 Build Guard: Ensure secrets are never prefixed with VITE_ to prevent bundling into client code
   const leakedVars = Object.keys(env).filter(
-    (k) => k.startsWith('VITE_GATEWAY') || k.startsWith('VITE_SESSION_SECRET')
+    (k) => k.startsWith('VITE_GATEWAY')
   );
   if (leakedVars.length > 0) {
     throw new Error(

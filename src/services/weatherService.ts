@@ -66,7 +66,8 @@ export interface CourseLocationInfo {
  */
 export function getActiveCourseInfo(): CourseLocationInfo {
   const session = getStoredSession();
-  const apiBase = (session?.apiBaseUrl || '').toLowerCase();
+  const configuredEnvBase = (import.meta.env.VITE_API_BASE_URL as string)?.trim() || '';
+  const apiBase = (configuredEnvBase || session?.apiBaseUrl || '').toLowerCase();
 
   if (apiBase.includes('kharghar')) {
     return {
@@ -80,6 +81,17 @@ export function getActiveCourseInfo(): CourseLocationInfo {
       courseName: 'Dirab Golf Course',
       latitude: 24.502,
       longitude: 46.619
+    };
+  }
+  if (
+    apiBase.includes('pune') ||
+    apiBase.includes('pgc') ||
+    (apiBase.includes('webapi') && !apiBase.includes('racv'))
+  ) {
+    return {
+      courseName: 'Pune Golf Club',
+      latitude: 18.5204,
+      longitude: 73.8567
     };
   }
   // Default to RACV Healesville Country Club

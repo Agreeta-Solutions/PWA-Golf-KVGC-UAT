@@ -55,6 +55,9 @@ export interface HomeTaskUi {
   type: TaskType;
   latitude?: number;
   longitude?: number;
+  createdBy?: string;
+  assignedTo?: string;
+  senderUserId?: string;
 }
 
 export type FilterType = 'ALL' | 'PEST' | 'FERTILIZER' | 'VEG_STRESS' | 'MOISTURE' | 'GENERAL';

@@ -1,6 +1,12 @@
 import React, { useState, useEffect, useCallback, useRef, Suspense, lazy } from 'react';
 import { getStoredSession, clearSession } from './services/authService';
-import { fetchTasks, completeTaskApi, uploadTaskMediaApi, addNewTaskNotification } from './services/apiService';
+import {
+  fetchTasks,
+  completeTaskApi,
+  uploadTaskMediaApi,
+  addNewTaskNotification,
+  storeTaskCompletionNotification
+} from './services/apiService';
 import { logSafeError } from './utils/logger';
 import type { UserSession } from './types/auth';
 import type { HomeTaskUi } from './types/task';
@@ -204,6 +210,14 @@ export const App: React.FC = () => {
       if (success) {
         setTasks(prev => prev.map(t => t.id === task.id ? { ...t, isCompleted: true, statusDescription: 'Completed' } : t));
         showToast('Task marked as completed!');
+
+        // Store completion notification into Firestore with dynamically resolved receiver (not hardcoded)
+        try {
+          await storeTaskCompletionNotification(task);
+        } catch (notifErr) {
+          logSafeError('storeTaskCompletionNotification', notifErr);
+        }
+
         await loadTasks();
       } else {
         showToast('Failed to complete task.');

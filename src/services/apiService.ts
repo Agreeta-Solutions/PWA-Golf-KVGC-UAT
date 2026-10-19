@@ -7,6 +7,12 @@ import { getStoredSession, clearSession } from './authService';
 import { makeBasicAuthHeader } from '../utils/crypto';
 import { logSafeError } from '../utils/logger';
 import { latestEntryPerSection } from '../utils/mowingPatternResolver';
+import {
+  fetchFirestoreNotifications,
+  markFirestoreNotificationRead,
+  storeTaskCompletionNotification
+} from './firestoreNotificationService';
+export { storeTaskCompletionNotification };
 
 // Always use local proxies to prevent CORS issues
 const BASE_URL = '/api';
@@ -179,7 +185,10 @@ export async function fetchTasks(holeId?: number | null, sectionId?: number | nu
       isUrgent: item.isUrgent === true || item.isUrgent === 1,
       type: mapCategoryToTaskType(item.taskCategoryDescription),
       latitude: (latVal && !isNaN(latVal) && latVal !== 0) ? latVal : undefined,
-      longitude: (lngVal && !isNaN(lngVal) && lngVal !== 0) ? lngVal : undefined
+      longitude: (lngVal && !isNaN(lngVal) && lngVal !== 0) ? lngVal : undefined,
+      createdBy: item.createdBy || item.CreatedBy || item.created_by || item.senderUserId || item.sender_user_id || item.assignedBy || item.AssignedBy || undefined,
+      assignedTo: item.assignedTo || item.AssignedTo || item.assigned_to || item.receiverUserId || item.receiver_user_id || item.userId || undefined,
+      senderUserId: item.createdBy || item.CreatedBy || item.created_by || item.senderUserId || item.sender_user_id || undefined
     };
   });
 }
@@ -721,6 +730,8 @@ function parseIsRead(item: any): boolean {
 export function markNotificationRead(id: string): NotificationItem[] {
   const updated = getLocalNotifications().map(n => (n.id === id ? { ...n, isRead: true } : n));
   saveLocalNotifications(updated);
+  // Also sync read state to Firestore asynchronously
+  markFirestoreNotificationRead(id).catch(() => {});
   return updated;
 }
 
@@ -779,6 +790,7 @@ export function addNewTaskNotification(task: HomeTaskUi): NotificationItem[] {
   const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' Today';
   const newNotif: NotificationItem = {
     id: `notif_${Date.now()}_${task.id}`,
+    taskId: String(task.id),
     title: `New Task Assigned: ${task.taskCategoryDescription}`,
     description: task.description || task.recommendation || `Inspection task assigned for ${task.holeDescription}`,
     holeDescription: task.holeDescription || 'HOLE',
@@ -798,40 +810,16 @@ export function addNewTaskNotification(task: HomeTaskUi): NotificationItem[] {
 
 export async function fetchNotificationsApi(): Promise<NotificationItem[]> {
   const localItems = getLocalNotifications();
+  const session = getStoredSession();
+
   try {
-    const authHeader = getAuthHeader();
-    const session = getStoredSession();
-    if (!session || !session.userId) {
-      return localItems;
-    }
-    const userId = session.userId;
-
-    const response = await axios.get(`${BASE_URL}/Notification?userId=${userId}&receiverUserId=${userId}`, {
-      headers: {
-        'Authorization': authHeader
-      }
-    });
-
-    const rawData: any = response.data?.data || response.data;
-    const items: any[] = Array.isArray(rawData) ? rawData : (rawData?.notificationList || rawData?.notifications || []);
-
-    if (items.length > 0) {
-      const serverNotifs: NotificationItem[] = items.map((item, idx) => ({
-        id: String(item.id || item.Id || idx),
-        title: item.title || item.Title || 'Task Alert',
-        description: item.message || item.Message || item.description || '',
-        holeDescription: item.holeDescription || item.HoleDescription || 'HOLE',
-        operationType: (item.operationType || item.OperationType || 'general').toLowerCase(),
-        timestamp: item.createdDate || item.CreatedDate || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        isHighlighted: idx === 0,
-        // Read if the server says so, or if the user already opened it on this device
-        isRead: parseIsRead(item) || localItems.some(l => l.id === String(item.id || item.Id || idx) && l.isRead)
-      }));
-
-      // Merge server notifications with local items avoiding duplicates by title/description
-      const merged = [...serverNotifs];
+    // 1. Fetch live notifications from Firestore
+    const firestoreItems = await fetchFirestoreNotifications(session?.username);
+    if (firestoreItems && firestoreItems.length > 0) {
+      // Merge with any local items
+      const merged = [...firestoreItems];
       localItems.forEach(local => {
-        if (!merged.some(m => m.title === local.title && m.description === local.description)) {
+        if (!merged.some(m => m.id === local.id || (m.title === local.title && m.description === local.description))) {
           merged.push({ ...local, isHighlighted: false });
         }
       });
@@ -839,7 +827,48 @@ export async function fetchNotificationsApi(): Promise<NotificationItem[]> {
       return merged;
     }
   } catch (err) {
-    logSafeError('fetchNotificationsApi', err);
+    logSafeError('fetchNotificationsApi (Firestore)', err);
+  }
+
+  // 2. Fallback: try upstream API if available
+  try {
+    const authHeader = getAuthHeader();
+    if (session && session.userId) {
+      const userId = session.userId;
+      const response = await axios.get(`${BASE_URL}/Notification?userId=${userId}&receiverUserId=${userId}`, {
+        headers: {
+          'Authorization': authHeader
+        }
+      });
+
+      const rawData: any = response.data?.data || response.data;
+      const items: any[] = Array.isArray(rawData) ? rawData : (rawData?.notificationList || rawData?.notifications || []);
+
+      if (items.length > 0) {
+        const serverNotifs: NotificationItem[] = items.map((item, idx) => ({
+          id: String(item.id || item.Id || idx),
+          taskId: item.taskId != null ? String(item.taskId) : undefined,
+          title: item.title || item.Title || 'Task Alert',
+          description: item.message || item.Message || item.description || '',
+          holeDescription: item.holeDescription || item.HoleDescription || 'HOLE',
+          operationType: (item.operationType || item.OperationType || 'general').toLowerCase(),
+          timestamp: item.createdDate || item.CreatedDate || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          isHighlighted: idx === 0,
+          isRead: parseIsRead(item) || localItems.some(l => l.id === String(item.id || item.Id || idx) && l.isRead)
+        }));
+
+        const merged = [...serverNotifs];
+        localItems.forEach(local => {
+          if (!merged.some(m => m.title === local.title && m.description === local.description)) {
+            merged.push({ ...local, isHighlighted: false });
+          }
+        });
+        saveLocalNotifications(merged);
+        return merged;
+      }
+    }
+  } catch {
+    // Upstream fallback endpoint failed or not supported
   }
 
   return localItems;
