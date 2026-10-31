@@ -651,8 +651,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                         {task.type === 'PEST' && (task.taskLogId || parseInt(task.id, 10)) && onRequestAddImages && (
+                          // Photo upload is turned off while the By Date filter is active
                           <button
-                            onClick={() => onRequestAddImages(task.taskLogId || parseInt(task.id, 10))}
+                            onClick={() => {
+                              if (sortMode === 'Date') return;
+                              onRequestAddImages(task.taskLogId || parseInt(task.id, 10));
+                            }}
+                            disabled={sortMode === 'Date'}
                             style={{
                               display: 'flex',
                               alignItems: 'center',
@@ -664,11 +669,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                               backgroundColor: '#FFFFFF',
                               fontSize: 13,
                               fontWeight: 600,
-                              color: 'var(--gs-text-primary)',
-                              cursor: 'pointer'
+                              color: sortMode === 'Date' ? 'var(--gs-text-muted)' : 'var(--gs-text-primary)',
+                              opacity: sortMode === 'Date' ? 0.5 : 1,
+                              cursor: sortMode === 'Date' ? 'not-allowed' : 'pointer'
                             }}
                           >
-                            <ImageIcon size={18} color="var(--gs-text-secondary)" /> Add images
+                            <ImageIcon size={18} color={sortMode === 'Date' ? 'var(--gs-text-muted)' : 'var(--gs-text-secondary)'} /> Add images
                           </button>
                         )}
 
