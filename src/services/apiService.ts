@@ -138,11 +138,24 @@ export async function fetchReferenceData(): Promise<ReferenceDataResponse['data'
   return inFlightReferenceDataPromise;
 }
 
-export async function fetchTasks(holeId?: number | null, sectionId?: number | null): Promise<HomeTaskUi[]> {
+export async function fetchTasks(
+  holeId?: number | null,
+  sectionId?: number | null,
+  scheduledDate?: string | null
+): Promise<HomeTaskUi[]> {
   const authHeader = getAuthHeader();
-  const hParam = (holeId !== undefined && holeId !== null) ? holeId : 'null';
-  const sParam = (sectionId !== undefined && sectionId !== null) ? sectionId : 'null';
-  const response = await axios.get<TaskListApiResponse>(`${BASE_URL}/Task?holeId=${hParam}&sectionId=${sParam}`, {
+  let url: string;
+  if (scheduledDate) {
+    const hParam = (holeId !== undefined && holeId !== null) ? String(holeId) : '';
+    const sParam = (sectionId !== undefined && sectionId !== null) ? String(sectionId) : '';
+    url = `${BASE_URL}/Task?holeId=${hParam}&sectionId=${sParam}&scheduledDate=${encodeURIComponent(scheduledDate)}`;
+  } else {
+    const hParam = (holeId !== undefined && holeId !== null) ? holeId : 'null';
+    const sParam = (sectionId !== undefined && sectionId !== null) ? sectionId : 'null';
+    url = `${BASE_URL}/Task?holeId=${hParam}&sectionId=${sParam}`;
+  }
+
+  const response = await axios.get<TaskListApiResponse>(url, {
     headers: {
       'Authorization': authHeader,
       'Content-Type': 'application/json'
@@ -150,7 +163,9 @@ export async function fetchTasks(holeId?: number | null, sectionId?: number | nu
   });
 
   const rawData: any = response.data?.data || response.data;
-  const items: any[] = rawData?.taskdataList || (Array.isArray(rawData) ? rawData : []);
+  const items: any[] = Array.isArray(rawData?.taskdataList)
+    ? rawData.taskdataList
+    : (Array.isArray(rawData) ? rawData : []);
 
   return items.map((item, idx) => {
     const logs: any[] = item.taskLogs || [];
@@ -165,32 +180,56 @@ export async function fetchTasks(holeId?: number | null, sectionId?: number | nu
     const latVal = item.latitude != null ? (typeof item.latitude === 'number' ? item.latitude : parseFloat(String(item.latitude))) : undefined;
     const lngVal = item.longitude != null ? (typeof item.longitude === 'number' ? item.longitude : parseFloat(String(item.longitude))) : undefined;
 
+    const refSecDesc = item.sectionId != null
+      ? getCachedReferenceData()?.section?.find(s => s.id === item.sectionId)?.description
+      : undefined;
+
     return {
-      id: String(item.id || logId || idx),
+      id: String(item.id ?? logId ?? idx),
       taskLogId: logId || null,
-      holeId: item.holeId || 1,
-      holeDescription: item.holeDescription || `Hole_${String(item.holeId || 1).padStart(2, '0')}`,
-      sectionId: item.sectionId || undefined,
-      sectionDescription: item.sectionDescription || undefined,
-      taskCategoryId: item.taskCategoryId || 1,
-      taskCategoryDescription: item.taskCategoryDescription || 'Task',
-      description: item.description || item.taskCategoryDescription || 'Task Item',
-      recommendation: item.recommendation || 'No recommendation provided.',
-      statusDescription: getStatusLabel(statusId, item.statusDescription),
-      expectedCompletionDate: item.expectedCompletionDate,
+      holeId: item.holeId,
+      holeDescription: item.holeDescription || '',
+      sectionId: item.sectionId ?? undefined,
+      sectionDescription: item.sectionDescription || refSecDesc || undefined,
+      areaId: item.areaId ?? undefined,
+      taskCategoryId: item.taskCategoryId,
+      taskCategoryDescription: item.taskCategoryDescription || '',
+      description: item.description || '',
+      recommendation: item.recommendation || '',
+      statusDescription: latestLog?.statusDescription || item.statusDescription || getStatusLabel(statusId),
+      expectedCompletionDate: item.expectedCompletionDate || undefined,
       scheduledDate: item.scheduledDate || undefined,
-      labourHours: item.labourHours || 0,
+      labourHours: item.labourHours ?? 0,
       imageUrl: imageUrl || undefined,
       isCompleted,
       isUrgent: item.isUrgent === true || item.isUrgent === 1,
       type: mapCategoryToTaskType(item.taskCategoryDescription),
       latitude: (latVal && !isNaN(latVal) && latVal !== 0) ? latVal : undefined,
       longitude: (lngVal && !isNaN(lngVal) && lngVal !== 0) ? lngVal : undefined,
+      parentTaskId: item.parentTaskId ?? null,
+      isRepeat: item.isRepeat ?? null,
+      repeatTypeId: item.repeatTypeId ?? null,
+      repeatTypeDescription: item.repeatTypeDescription ?? null,
+      repeatStartDate: item.repeatStartDate ?? null,
+      repeatEndDate: item.repeatEndDate ?? null,
+      updateSeries: item.updateSeries ?? false,
+      isRecurringSeries: item.isRecurringSeries ?? false,
+      canExpand: item.canExpand ?? false,
+      childTaskCount: item.childTaskCount ?? 0,
+      latestCompletedScheduleDate: item.latestCompletedScheduleDate ?? null,
       createdBy: item.createdBy || item.CreatedBy || item.created_by || item.senderUserId || item.sender_user_id || item.assignedBy || item.AssignedBy || undefined,
       assignedTo: item.assignedTo || item.AssignedTo || item.assigned_to || item.receiverUserId || item.receiver_user_id || item.userId || undefined,
       senderUserId: item.createdBy || item.CreatedBy || item.created_by || item.senderUserId || item.sender_user_id || undefined
     };
   });
+}
+
+export async function fetchTasksByScheduledDate(
+  scheduledDate: string,
+  holeId?: number | null,
+  sectionId?: number | null
+): Promise<HomeTaskUi[]> {
+  return fetchTasks(holeId, sectionId, scheduledDate);
 }
 
 export async function completeTaskApi(task: HomeTaskUi): Promise<boolean> {

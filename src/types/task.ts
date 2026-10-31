@@ -1,5 +1,35 @@
 export type TaskType = 'PEST' | 'FERTILIZER' | 'VEG_STRESS' | 'MOISTURE' | 'GENERAL' | 'IRRIGATION';
 
+export interface TaskLogMediaApiItem {
+  imageUrl?: string;
+  [key: string]: unknown;
+}
+
+export interface TaskLogApiItem {
+  taskId?: number;
+  taskLogId?: number;
+  statusId?: number;
+  statusDescription?: string;
+  userId?: number;
+  userMobileNumber?: number | string;
+  userFirstName?: string;
+  userLastName?: string;
+  taskMedias?: TaskLogMediaApiItem[];
+  assignedByUserId?: number;
+  assignedByUserMobileNumber?: number | string;
+  assignedByUserFirstName?: string;
+  assignedByUserLastName?: string;
+}
+
+export interface TaskSummaryDto {
+  totalCompleted: number;
+  totalAssigned: number;
+  totalUnassigned: number;
+  totalIncomplete: number;
+  averageCompletionTime: number;
+  urgentJobs: number;
+}
+
 export interface TaskApiItem {
   taskLogId?: number;
   id?: string | number;
@@ -7,23 +37,45 @@ export interface TaskApiItem {
   holeDescription?: string;
   sectionId?: number;
   sectionDescription?: string;
+  areaId?: number;
   taskCategoryId?: number;
   taskCategoryDescription?: string;
   description?: string;
   recommendation?: string;
   expectedCompletionDate?: string;
+  scheduledDate?: string;
+  labourHours?: number;
+  taskLogs?: TaskLogApiItem[];
   statusDescription?: string;
   imageUrl?: string;
   isCompleted?: boolean;
   isUrgent?: boolean;
+  userID?: string;
+  userFCMTocken?: string | null;
+  parentTaskId?: number | null;
+  isRepeat?: boolean | null;
+  repeatTypeId?: number | null;
+  repeatTypeDescription?: string | null;
+  repeatStartDate?: string | null;
+  repeatEndDate?: string | null;
+  updateSeries?: boolean;
   latitude?: number;
   longitude?: number;
+  isRecurringSeries?: boolean;
+  canExpand?: boolean;
+  childTaskCount?: number;
+  latestCompletedScheduleDate?: string | null;
 }
 
 export interface TaskListApiResponse {
   status: number;
   message: string;
-  data: TaskApiItem[];
+  data:
+    | TaskApiItem[]
+    | {
+        summaryDto?: TaskSummaryDto;
+        taskdataList?: TaskApiItem[];
+      };
 }
 
 export interface TaskUpdateRequest {
@@ -41,6 +93,7 @@ export interface HomeTaskUi {
   holeDescription: string;
   sectionId?: number;
   sectionDescription?: string;
+  areaId?: number;
   taskCategoryId: number;
   taskCategoryDescription: string;
   description: string;
@@ -55,6 +108,17 @@ export interface HomeTaskUi {
   type: TaskType;
   latitude?: number;
   longitude?: number;
+  parentTaskId?: number | null;
+  isRepeat?: boolean | null;
+  repeatTypeId?: number | null;
+  repeatTypeDescription?: string | null;
+  repeatStartDate?: string | null;
+  repeatEndDate?: string | null;
+  updateSeries?: boolean;
+  isRecurringSeries?: boolean;
+  canExpand?: boolean;
+  childTaskCount?: number;
+  latestCompletedScheduleDate?: string | null;
   createdBy?: string;
   assignedTo?: string;
   senderUserId?: string;

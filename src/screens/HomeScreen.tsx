@@ -27,32 +27,26 @@ import {
   ClipboardList
 } from 'lucide-react';
 import { TopHeader } from '../components/TopHeader';
-import { AndroidDateRangePickerDialog } from '../components/AndroidDateRangePickerDialog';
-import { fetchNotificationsApi, markNotificationRead } from '../services/apiService';
+import { AndroidDatePickerDialog } from '../components/AndroidDatePickerDialog';
+import { fetchNotificationsApi, markNotificationRead, fetchTasksByScheduledDate, getCachedReferenceData } from '../services/apiService';
 import type { NotificationItem } from '../services/apiService';
+import { logSafeError } from '../utils/logger';
 
 export function getSectionDisplayName(secId?: number, secDesc?: string): string {
-  if (secDesc && secDesc.trim()) {
-    const cleaned = secDesc.replace(/\d+$/, '').trim();
+  const resolvedDesc = secDesc || (secId != null ? getCachedReferenceData()?.section?.find(s => s.id === secId)?.description : undefined);
+  if (resolvedDesc && resolvedDesc.trim()) {
+    const cleaned = resolvedDesc.replace(/\d+$/, '').trim();
     if (cleaned) return cleaned;
   }
-  if (!secId) return '';
-  switch (secId) {
-    case 1: return 'Tee';
-    case 2: return 'Rough';
-    case 3: return 'Fairway';
-    case 4: return 'Green';
-    case 5: return 'Tee';
-    default: return `Section ${secId}`;
-  }
+  return '';
 }
 
 export function parseTaskDate(dateStr?: string | null): Date | null {
   if (!dateStr || !dateStr.trim()) return null;
   const trimmed = dateStr.trim();
 
-  // 1. dd/MM/yyyy or d/M/yyyy (e.g. 10/04/2026)
-  const dmyMatch = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  // 1. dd/MM/yyyy or dd-MM-yyyy (e.g. 10/04/2026 or 11-09-2026)
+  const dmyMatch = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
   if (dmyMatch) {
     const day = parseInt(dmyMatch[1], 10);
     const month = parseInt(dmyMatch[2], 10) - 1;
@@ -90,13 +84,15 @@ export function isDueDatePassed(dueDateStr?: string | null): boolean {
   return false;
 }
 
-export function isDateInRange(dateStr?: string | null, startMs?: number | null, endMs?: number | null): boolean {
-  if (!dateStr || !dateStr.trim() || startMs == null) return false;
+export function isFutureDate(dateStr?: string | null): boolean {
+  if (!dateStr || !dateStr.trim()) return false;
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const dateObj = parseTaskDate(dateStr);
-  if (!dateObj) return false;
-  const time = dateObj.getTime();
-  const actualEndMs = endMs != null ? endMs : (startMs + 86400000 - 1);
-  return time >= startMs && time <= actualEndMs;
+  if (dateObj) {
+    return dateObj.getTime() > todayStart;
+  }
+  return false;
 }
 
 const FILTER_OPTIONS: FilterOption[] = [
@@ -140,9 +136,41 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [filterTaskId, setFilterTaskId] = useState<string | null>(null);
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
 
-  const [startDateMs, setStartDateMs] = useState<number | null>(null);
-  const [endDateMs, setEndDateMs] = useState<number | null>(null);
+  const [selectedScheduledDate, setSelectedScheduledDate] = useState<string | null>(null);
+  const [scheduledDateTasks, setScheduledDateTasks] = useState<HomeTaskUi[]>([]);
+  const [isLoadingScheduledTasks, setIsLoadingScheduledTasks] = useState<boolean>(false);
   const [showDateDialog, setShowDateDialog] = useState(false);
+
+  const handleApplyScheduledDate = async (dateIso: string) => {
+    setSelectedScheduledDate(dateIso);
+    setSortMode('Date');
+    setShowDateDialog(false);
+    setIsLoadingScheduledTasks(true);
+    try {
+      const fetched = await fetchTasksByScheduledDate(dateIso);
+      setScheduledDateTasks(fetched);
+    } catch (err) {
+      logSafeError('fetchTasksByScheduledDate', err);
+      setScheduledDateTasks([]);
+    } finally {
+      setIsLoadingScheduledTasks(false);
+    }
+  };
+
+  const handleTaskDone = async (task: HomeTaskUi) => {
+    if ((sortMode === 'Date' && isFutureDate(selectedScheduledDate)) || isFutureDate(task.scheduledDate)) {
+      return;
+    }
+    await onMarkTaskDone?.(task);
+    if (sortMode === 'Date' && selectedScheduledDate) {
+      try {
+        const fetched = await fetchTasksByScheduledDate(selectedScheduledDate);
+        setScheduledDateTasks(fetched);
+      } catch (err) {
+        logSafeError('fetchTasksByScheduledDate', err);
+      }
+    }
+  };
 
   const [showNotifications, setShowNotifications] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
@@ -259,8 +287,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     return true;
   };
 
+  const baseTasks = sortMode === 'Date' ? scheduledDateTasks : tasks;
+
   // Filter tasks matching Android HomeFilterMode
-  const filteredTasks = tasks.filter(task => {
+  const filteredTasks = baseTasks.filter(task => {
     // Specific Task Filter (e.g. redirected from notification or hole view)
     if (filterTaskId !== null) {
       return String(task.id) === String(filterTaskId);
@@ -277,7 +307,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     if (sortMode === 'Latest') return !isDueDatePassed(task.expectedCompletionDate);
     if (sortMode === 'Urgent') return task.isUrgent === true;
     if (sortMode === 'Oldest') return isDueDatePassed(task.expectedCompletionDate) && !task.isCompleted;
-    if (sortMode === 'Date') return isDateInRange(task.expectedCompletionDate, startDateMs, endDateMs);
+    if (sortMode === 'Date') return true;
 
     return true;
   });
@@ -304,7 +334,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const activeTasks = orderedTasks.filter(t => !t.isCompleted);
   const completedTasks = orderedTasks.filter(t => t.isCompleted);
 
-  const activeCount = tasks.filter(task => {
+  const activeCount = baseTasks.filter(task => {
     if (task.isCompleted) return false;
     if (filterHoleId !== null && task.holeId !== filterHoleId) return false;
     if (!matchesCategoryFilter(task, selectedFilter)) return false;
@@ -312,11 +342,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     if (sortMode === 'Latest') return !isDueDatePassed(task.expectedCompletionDate);
     if (sortMode === 'Urgent') return task.isUrgent === true;
     if (sortMode === 'Oldest') return isDueDatePassed(task.expectedCompletionDate);
-    if (sortMode === 'Date') return isDateInRange(task.expectedCompletionDate, startDateMs, endDateMs);
+    if (sortMode === 'Date') return true;
     return true;
   }).length;
 
-  const completedCount = tasks.filter(task => {
+  const completedCount = baseTasks.filter(task => {
     if (!task.isCompleted) return false;
     if (filterHoleId !== null && task.holeId !== filterHoleId) return false;
     if (!matchesCategoryFilter(task, selectedFilter)) return false;
@@ -324,7 +354,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     if (sortMode === 'Latest') return !isDueDatePassed(task.expectedCompletionDate);
     if (sortMode === 'Urgent') return task.isUrgent === true;
     if (sortMode === 'Oldest') return isDueDatePassed(task.expectedCompletionDate);
-    if (sortMode === 'Date') return isDateInRange(task.expectedCompletionDate, startDateMs, endDateMs);
+    if (sortMode === 'Date') return true;
     return true;
   }).length;
 
@@ -426,28 +456,35 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               className={`sort-chip ${sortMode === 'All' ? 'selected' : ''}`}
               onClick={() => {
                 setSortMode('All');
-                setStartDateMs(null);
-                setEndDateMs(null);
+                setSelectedScheduledDate(null);
+                setScheduledDateTasks([]);
               }}
             >
               <List size={14} /> All
             </button>
             <button
               className={`sort-chip ${sortMode === 'Latest' ? 'selected' : ''}`}
-              onClick={() => setSortMode('Latest')}
+              onClick={() => {
+                setSortMode('Latest');
+                setSelectedScheduledDate(null);
+                setScheduledDateTasks([]);
+              }}
             >
               <TrendingUp size={14} /> Latest
             </button>
             <button
               className={`sort-chip ${sortMode === 'Urgent' ? 'selected' : ''}`}
-              onClick={() => setSortMode('Urgent')}
+              onClick={() => {
+                setSortMode('Urgent');
+                setSelectedScheduledDate(null);
+                setScheduledDateTasks([]);
+              }}
             >
               <Zap size={14} /> Urgent
             </button>
             <button
               className={`sort-chip ${sortMode === 'Date' ? 'selected' : ''}`}
               onClick={() => {
-                setSortMode('Date');
                 setShowDateDialog(true);
               }}
             >
@@ -455,7 +492,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </button>
             <button
               className={`sort-chip ${sortMode === 'Oldest' ? 'selected' : ''}`}
-              onClick={() => setSortMode('Oldest')}
+              onClick={() => {
+                setSortMode('Oldest');
+                setSelectedScheduledDate(null);
+                setScheduledDateTasks([]);
+              }}
             >
               <ArrowDown size={14} /> Oldest
             </button>
@@ -497,7 +538,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
         {/* Task Cards List */}
         {selectedTab === 'Active' && (
-          activeTasks.length === 0 ? (
+          sortMode === 'Date' && isLoadingScheduledTasks ? (
+            <div style={{ textAlign: 'center', padding: '36px 0', color: 'var(--gs-text-secondary)', fontSize: 14 }}>
+              Loading tasks…
+            </div>
+          ) : activeTasks.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '36px 0', color: 'var(--gs-text-secondary)', fontSize: 14 }}>
               No active tasks for this filter.
             </div>
@@ -505,6 +550,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             activeTasks.map(task => {
               const isExpanded = expandedTaskId === task.id;
               const isCompleting = completingTaskId === task.id;
+              const isFutureScheduledTask =
+                (sortMode === 'Date' && isFutureDate(selectedScheduledDate)) ||
+                isFutureDate(task.scheduledDate);
+              const isMarkDoneDisabled = isCompleting || isFutureScheduledTask;
 
               return (
                 <div
@@ -563,7 +612,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       >
                         {task.holeDescription}
                       </button>
-                      {(task.sectionId || task.sectionDescription) && (
+                      {getSectionDisplayName(task.sectionId, task.sectionDescription) && (
                         <span style={{
                           padding: '3px 8px',
                           borderRadius: 8,
@@ -625,8 +674,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
                         {onMarkTaskDone && (
                           <button
-                            onClick={() => onMarkTaskDone(task)}
-                            disabled={isCompleting}
+                            onClick={() => handleTaskDone(task)}
+                            disabled={isMarkDoneDisabled}
                             style={{
                               display: 'flex',
                               alignItems: 'center',
@@ -638,11 +687,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                               backgroundColor: '#FFFFFF',
                               fontSize: 13,
                               fontWeight: 600,
-                              color: 'var(--gs-done-green)',
-                              cursor: 'pointer'
+                              color: isFutureScheduledTask ? 'var(--gs-text-muted)' : 'var(--gs-done-green)',
+                              opacity: isFutureScheduledTask ? 0.5 : 1,
+                              cursor: isMarkDoneDisabled ? 'not-allowed' : 'pointer'
                             }}
                           >
-                            <CheckCircle size={18} color="var(--gs-done-green)" />
+                            <CheckCircle size={18} color={isFutureScheduledTask ? 'var(--gs-text-muted)' : 'var(--gs-done-green)'} />
                             {isCompleting ? 'Saving…' : 'Mark as done'}
                           </button>
                         )}
@@ -694,7 +744,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         )}
 
         {selectedTab === 'Completed' && (
-          completedTasks.length === 0 ? (
+          sortMode === 'Date' && isLoadingScheduledTasks ? (
+            <div style={{ textAlign: 'center', padding: '36px 0', color: 'var(--gs-text-secondary)', fontSize: 14 }}>
+              Loading tasks…
+            </div>
+          ) : completedTasks.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '36px 0', color: 'var(--gs-text-secondary)', fontSize: 14 }}>
               No completed tasks for this filter.
             </div>
@@ -759,7 +813,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       >
                         {task.holeDescription}
                       </button>
-                      {(task.sectionId || task.sectionDescription) && (
+                      {getSectionDisplayName(task.sectionId, task.sectionDescription) && (
                         <span style={{
                           padding: '3px 8px',
                           borderRadius: 8,
@@ -840,18 +894,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         )}
       </div>
 
-      {/* Android Calendar Modal matching exact screenshot */}
+      {/* Android Calendar Modal */}
       {showDateDialog && (
-        <AndroidDateRangePickerDialog
-          initialStartDateMs={startDateMs}
-          initialEndDateMs={endDateMs}
+        <AndroidDatePickerDialog
+          initialDate={selectedScheduledDate || undefined}
           onDismiss={() => setShowDateDialog(false)}
-          onApply={(startMs, endMs) => {
-            setStartDateMs(startMs);
-            setEndDateMs(endMs);
-            setSortMode('Date');
-            setShowDateDialog(false);
-          }}
+          onApply={handleApplyScheduledDate}
         />
       )}
     </div>
