@@ -13,6 +13,9 @@ export const TaskCameraScreen: React.FC<TaskCameraScreenProps> = ({ onClose, onP
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [stream, setStream] = useState<MediaStream | null>(null);
+  // Latest stream for the unmount cleanup (state captured at mount would still be null)
+  const streamRef = useRef<MediaStream | null>(null);
+  const unmountedRef = useRef(false);
   const [capturedBlob, setCapturedBlob] = useState<Blob | null>(null);
   const [capturedUrl, setCapturedUrl] = useState<string | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -27,6 +30,12 @@ export const TaskCameraScreen: React.FC<TaskCameraScreenProps> = ({ onClose, onP
         video: { facingMode: { ideal: 'environment' } },
         audio: false
       });
+      if (unmountedRef.current) {
+        // Screen closed while the permission prompt was open: release the camera at once
+        mediaStream.getTracks().forEach(t => t.stop());
+        return;
+      }
+      streamRef.current = mediaStream;
       setStream(mediaStream);
       if (videoRef.current) {
         videoRef.current.srcObject = mediaStream;
@@ -38,13 +47,14 @@ export const TaskCameraScreen: React.FC<TaskCameraScreenProps> = ({ onClose, onP
   }, []);
 
   useEffect(() => {
+    unmountedRef.current = false;
     startCamera();
     return () => {
-      if (stream) {
-        stream.getTracks().forEach(t => t.stop());
-      }
+      unmountedRef.current = true;
+      streamRef.current?.getTracks().forEach(t => t.stop());
+      streamRef.current = null;
     };
-  }, []);
+  }, [startCamera]);
 
   useEffect(() => {
     if (!capturedUrl && videoRef.current && stream) {

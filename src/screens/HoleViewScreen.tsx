@@ -21,6 +21,7 @@ import {
 import { computeBaseGridCellsForSection, colorBaseGridCells } from '../utils/gridGenerator';
 import type { BaseGridCell } from '../utils/gridGenerator';
 import { logSafeError } from '../utils/logger';
+import { getCanonicalParentCategory } from '../utils/sections';
 import { ChevronDown, ChevronUp, Layers, Crosshair, Calendar } from 'lucide-react';
 import { resolveLayers, latestEntryOnly } from '../utils/mowingPatternResolver';
 import { createMowingStripeOverlay, createSolidSectionOverlay, computePolygonBounds } from '../utils/mowingStripeOverlay';
@@ -60,26 +61,6 @@ const kmlCacheMap = new Map<number, Map<number, LatLng[]>>();
 export interface UiSection {
   description: string;
   sectionIds: number[];
-}
-
-/**
- * Resolves the canonical parent category for any golf course section description.
- * Normalizes all variations (e.g. "Tee 1", "Tee I", "Tee-2", "Fairway 1", "Approach 1", "Green 1")
- * into their canonical parent category ("Tee", "Fairway", "Approach", "Green", "Rough").
- */
-export function getCanonicalParentCategory(rawName?: string | null): string {
-  if (!rawName) return '';
-  const s = rawName.trim().toLowerCase();
-  if (s.includes('approach')) return 'Approach';
-  if (s.includes('fairway')) return 'Fairway';
-  if (s.includes('tee')) return 'Tee';
-  if (s.includes('green')) return 'Green';
-  if (s.includes('rough')) return 'Rough';
-  const cleaned = s
-    .replace(/[\d]+.*$/, '')
-    .replace(/[\s\-_]+[ivx]+$/i, '')
-    .trim();
-  return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1).toLowerCase() : rawName.trim();
 }
 
 export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
@@ -132,6 +113,8 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
   const initialMapCenterRef = useRef<LatLng>(getDefaultCenter());
 
   useEffect(() => {
+    // Only react to prop changes; compare against the current selection without re-running on it
+    const { selectedHoleId, selectedSectionId, selectedTaskId } = latestRef.current;
     if (initialHoleId && initialHoleId !== selectedHoleId) {
       setSelectedHoleId(initialHoleId);
       setSelectedSectionName(null);
@@ -352,6 +335,11 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
   const currentAnalysisIdRef = useRef(analysisId);
   currentAnalysisIdRef.current = analysisId;
 
+  // Latest values for effects that should run only on their own triggers but still read
+  // current state (adding these as dependencies would re-fetch data or reset selections).
+  const latestRef = useRef({ selectedHoleId, selectedSectionId, selectedTaskId, kmlPolygons, activeLayer, analysisId, selectedUiSection });
+  latestRef.current = { selectedHoleId, selectedSectionId, selectedTaskId, kmlPolygons, activeLayer, analysisId, selectedUiSection };
+
   // Fetch Satellite Dates & Points when Hole, Section, or Layer changes (matching Android DynamicHoleView.kt)
   useEffect(() => {
     if (activeLayer === 'SATELLITE' || activeLayer === 'LANDSCAPE') {
@@ -365,6 +353,8 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
     let isMounted = true;
     const targetHoleId = selectedHoleId;
     const targetAnalysisId = analysisId;
+    // kmlSectionKey (a dependency) changes whenever the outlines do
+    const { kmlPolygons } = latestRef.current;
     const knownSecIds = kmlPolygons.size > 0 ? Array.from(kmlPolygons.keys()) : undefined;
     const targetSecIds = selectedUiSection ? selectedUiSection.sectionIds : selectedSectionId;
 
@@ -424,6 +414,8 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
 
   // Fetch Satellite Grid Data when user explicitly picks a date from dropdown
   useEffect(() => {
+    // Runs when the chosen date changes; hole, layer and section changes are handled by the dates effect
+    const { activeLayer, selectedHoleId, analysisId, selectedUiSection, selectedSectionId, kmlPolygons } = latestRef.current;
     if (!selectedDate || activeLayer === 'SATELLITE' || activeLayer === 'LANDSCAPE') return;
 
     let isMounted = true;
@@ -512,7 +504,8 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
       const candidateSecIds = new Set<number>();
 
       // 1. All sections with KML outlines on this hole
-      kmlPolygons.forEach((_, id) => candidateSecIds.add(id));
+      // kmlSectionKey (a dependency) changes whenever the outlines do
+      latestRef.current.kmlPolygons.forEach((_, id) => candidateSecIds.add(id));
 
       // 2. All sections from HoleArea for this hole (Tee, Approach, Fairway, Green)
       let holeSecs = getCachedHoleSections(selectedHoleId);
@@ -1169,7 +1162,7 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
         }
       });
     }
-  }, [mapInstance, kmlPolygons, selectedSectionId, selectedUiSection, activeLayer]);
+  }, [mapInstance, kmlPolygons, selectedSectionId, selectedUiSection, activeLayer, selectedHoleId]);
 
   const layerOptions: Array<{ id: HoleViewLayer; label: string; image: string }> = [
     { id: 'SATELLITE', label: 'SATELLITE', image: '/assets/img_layer_satellite.png' },
