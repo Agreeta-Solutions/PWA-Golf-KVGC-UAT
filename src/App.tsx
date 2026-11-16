@@ -8,6 +8,7 @@ import {
   storeTaskCompletionNotification
 } from './services/apiService';
 import { logSafeError } from './utils/logger';
+import { isOperatorRole } from './utils/rbac';
 import type { UserSession } from './types/auth';
 import type { HomeTaskUi } from './types/task';
 import type { NavTabRoute } from './components/BottomNav';
@@ -24,6 +25,8 @@ const AISummaryScreen = lazy(() => import('./screens/AISummaryScreen').then(m =>
 const TaskCameraScreen = lazy(() => import('./screens/TaskCameraScreen').then(m => ({ default: m.TaskCameraScreen })));
 
 export const App: React.FC = () => {
+  // Role check helper
+  // session.role is checked: isOperatorRole() returns true only for "Operator"
   const [session, setSession] = useState<UserSession | null>(null);
   const [isInitializing, setIsInitializing] = useState<boolean>(true);
   const [currentTab, setCurrentTab] = useState<NavTabRoute>('home');
@@ -35,6 +38,8 @@ export const App: React.FC = () => {
   const [activeCameraTaskLogId, setActiveCameraTaskLogId] = useState<number | null>(null);
   const [activeModalTaskLogId, setActiveModalTaskLogId] = useState<number | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const userRoleDescription = session?.roleDescription ?? session?.role;
+  const isUserOperator = isOperatorRole(userRoleDescription, session?.roleId);
 
   // Selected Hole/Section/Task state for HoleViewScreen navigation
   const [selectedHoleId, setSelectedHoleId] = useState<number>(1);
@@ -204,6 +209,10 @@ export const App: React.FC = () => {
   };
 
   const handleMarkTaskDone = async (task: HomeTaskUi) => {
+    if (!isUserOperator) {
+      showToast('Only Operators can mark tasks as done.');
+      return;
+    }
     setCompletingTaskId(task.id);
     try {
       const success = await completeTaskApi(task);
@@ -231,6 +240,10 @@ export const App: React.FC = () => {
   };
 
   const handleUploadImageFile = async (taskLogId: number, file: File) => {
+    if (!isUserOperator) {
+      showToast('Only Operators can upload images.');
+      return;
+    }
     showToast('Uploading task image...');
     try {
       const success = await uploadTaskMediaApi(taskLogId, file);
@@ -299,13 +312,22 @@ export const App: React.FC = () => {
             <HomeScreen
               tasks={tasks}
               userFirstName={session.firstName}
+              userRole={userRoleDescription}
+              roleId={session.roleId}
+              isOperator={isUserOperator}
               isRefreshing={isLoadingTasks}
               completingTaskId={completingTaskId}
               selectedTaskId={selectedTaskId}
               onClearSelectedTaskId={() => setSelectedTaskId(null)}
               onRefresh={loadTasks}
               onMarkTaskDone={handleMarkTaskDone}
-              onRequestAddImages={(logId) => setActiveModalTaskLogId(logId)}
+              onRequestAddImages={(logId) => {
+                if (!isUserOperator) {
+                  showToast('Only Operators can add images.');
+                  return;
+                }
+                setActiveModalTaskLogId(logId);
+              }}
               onSelectHoleTask={handleSelectHoleTask}
               onLogout={handleLogout}
             />
@@ -324,6 +346,8 @@ export const App: React.FC = () => {
         <div style={{ display: currentTab === 'hole_view' ? 'block' : 'none', height: '100%' }}>
           <HoleViewScreen
             tasks={tasks}
+            userRole={userRoleDescription}
+            isOperator={isUserOperator}
             completingTaskId={completingTaskId}
             onMarkTaskDone={handleMarkTaskDone}
             initialHoleId={selectedHoleId}

@@ -13,6 +13,8 @@ export interface UserDto {
   firstName?: string;
   lastName?: string;
   roleId?: number;
+  roleDescription?: string;
+  role?: string;
   userId?: number;
   id?: number;
 }
@@ -22,6 +24,9 @@ export interface LoginData {
   UserId?: string;
   isValid?: boolean;
   messages?: string;
+  roleId?: number;
+  roleDescription?: string;
+  role?: string;
   userDto?: UserDto;
   apiBaseUrl?: string;
 }
@@ -38,6 +43,8 @@ export interface UserSession {
   firstName?: string;
   userId?: string;
   roleId?: number;
+  roleDescription?: string;
+  role?: string;
   loginTimestamp?: number;
   isAuthenticated: boolean;
   apiBaseUrl?: string;

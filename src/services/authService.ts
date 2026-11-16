@@ -6,6 +6,7 @@ const STORAGE_KEY_HASH = 'gs_auth_hash';
 const STORAGE_KEY_FIRSTNAME = 'gs_auth_firstname';
 const STORAGE_KEY_USERID = 'gs_auth_userid';
 const STORAGE_KEY_ROLEID = 'gs_auth_roleid';
+const STORAGE_KEY_ROLEDESC = 'gs_auth_roledesc';
 const STORAGE_KEY_TIMESTAMP = 'gs_auth_timestamp';
 const STORAGE_KEY_API_BASE = 'gs_auth_apibase';
 
@@ -36,6 +37,15 @@ export async function loginUser(username: string, password: string): Promise<Use
       const rawUserId = data.userId || userDto?.userId || userDto?.id;
       const hashedPassword = data.passwordHash;
       const roleId = data.roleId ?? userDto?.roleId;
+      const rawRoleDescription =
+        data.roleDescription ??
+        userDto?.roleDescription ??
+        data.role ??
+        userDto?.role;
+      const roleDescription =
+        typeof rawRoleDescription === 'string' && rawRoleDescription.trim()
+          ? rawRoleDescription.trim()
+          : undefined;
       const apiBaseUrl = data.apiBaseUrl;
 
       if (!rawUserId || !hashedPassword) {
@@ -51,6 +61,13 @@ export async function loginUser(username: string, password: string): Promise<Use
       localStorage.setItem(STORAGE_KEY_USERID, numericUserId);
       if (roleId !== undefined && roleId !== null) {
         localStorage.setItem(STORAGE_KEY_ROLEID, String(roleId));
+      } else {
+        localStorage.removeItem(STORAGE_KEY_ROLEID);
+      }
+      if (roleDescription) {
+        localStorage.setItem(STORAGE_KEY_ROLEDESC, roleDescription);
+      } else {
+        localStorage.removeItem(STORAGE_KEY_ROLEDESC);
       }
       localStorage.setItem(STORAGE_KEY_TIMESTAMP, String(Date.now()));
       const configuredEnvBase = (import.meta.env.VITE_API_BASE_URL as string)?.trim()?.replace(/\/+$/, '')?.replace(/\/api\/?$/i, '')?.replace(/\/+$/, '');
@@ -65,6 +82,8 @@ export async function loginUser(username: string, password: string): Promise<Use
         firstName,
         userId: numericUserId,
         roleId,
+        roleDescription,
+        role: roleDescription,
         loginTimestamp: Date.now(),
         isAuthenticated: true,
         apiBaseUrl
@@ -90,6 +109,7 @@ export function getStoredSession(): UserSession | null {
   const firstName = localStorage.getItem(STORAGE_KEY_FIRSTNAME) || '';
   const userId = localStorage.getItem(STORAGE_KEY_USERID) || '';
   const roleIdStr = localStorage.getItem(STORAGE_KEY_ROLEID);
+  const roleDescription = localStorage.getItem(STORAGE_KEY_ROLEDESC) || undefined;
   const timestampStr = localStorage.getItem(STORAGE_KEY_TIMESTAMP);
   const configuredEnvBase = (import.meta.env.VITE_API_BASE_URL as string)?.trim()?.replace(/\/+$/, '')?.replace(/\/api\/?$/i, '')?.replace(/\/+$/, '');
   const storedApiBase = localStorage.getItem(STORAGE_KEY_API_BASE)?.trim()?.replace(/\/+$/, '')?.replace(/\/api\/?$/i, '')?.replace(/\/+$/, '');
@@ -122,6 +142,8 @@ export function getStoredSession(): UserSession | null {
       firstName,
       userId,
       roleId: roleIdStr ? parseInt(roleIdStr, 10) : undefined,
+      roleDescription,
+      role: roleDescription,
       loginTimestamp: timestampStr ? parseInt(timestampStr, 10) : undefined,
       isAuthenticated: true,
       apiBaseUrl
@@ -141,6 +163,7 @@ export function clearSession(): void {
   localStorage.removeItem(STORAGE_KEY_FIRSTNAME);
   localStorage.removeItem(STORAGE_KEY_USERID);
   localStorage.removeItem(STORAGE_KEY_ROLEID);
+  localStorage.removeItem(STORAGE_KEY_ROLEDESC);
   localStorage.removeItem(STORAGE_KEY_TIMESTAMP);
   localStorage.removeItem(STORAGE_KEY_API_BASE);
 }
