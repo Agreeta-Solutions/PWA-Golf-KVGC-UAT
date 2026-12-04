@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { GoogleMap, useJsApiLoader, MarkerF, OverlayViewF, OverlayView } from '@react-google-maps/api';
-import type { HoleViewLayer, LatLng, SatelliteGridItem, MowingDirectionDetail } from '../types/hole';
+import type { HoleViewLayer, LatLng, PlotBoundary, SatelliteGridItem, MowingDirectionDetail, ReferenceDataSection, ReferenceDataAnalysis } from '../types/hole';
 import type { HomeTaskUi } from '../types/task';
 import { 
-  fetchHoleAreaPolygons, 
-  getCachedHoleAreaPolygons,
+  fetchHoleAreaBoundaries, 
+  getCachedHoleAreaBoundaries,
   fetchSatelliteDates, 
   getCachedSatelliteDates,
   fetchSatelliteGridData, 
@@ -12,14 +12,13 @@ import {
   fetchReferenceData, 
   getCachedReferenceData, 
   prefetchAdjacentHole, 
-  clearL1GridCache, 
+  prefetchSatelliteData,
   fetchMowingDirectionsSectionWise, 
   getCachedMowingDirections,
   getCachedHoleSections, 
   fetchHoleSections 
 } from '../services/apiService';
-import { computeBaseGridCellsForSection, colorBaseGridCells } from '../utils/gridGenerator';
-import type { BaseGridCell } from '../utils/gridGenerator';
+import { generateDashboardGrid } from '../utils/gridGenerator';
 import { logSafeError } from '../utils/logger';
 import { getCanonicalParentCategory } from '../utils/sections';
 import { ChevronDown, ChevronUp, Layers, Crosshair, Calendar } from 'lucide-react';
@@ -28,12 +27,12 @@ import { createMowingStripeOverlay, createSolidSectionOverlay, computePolygonBou
 import { getActiveCourseInfo } from '../services/weatherService';
 import { AndroidDatePickerDialog } from '../components/AndroidDatePickerDialog';
 
-const holeBaseCellsCache = new Map<string, BaseGridCell[]>();
-
 const GOOGLE_MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
 
 interface HoleViewScreenProps {
   tasks: HomeTaskUi[];
+  userRole?: string;
+  isOperator?: boolean;
   completingTaskId?: string | null;
   onMarkTaskDone?: (task: HomeTaskUi) => void;
   initialHoleId?: number;
@@ -55,8 +54,8 @@ function getDefaultCenter(): LatLng {
   return { lat: course.latitude, lng: course.longitude };
 }
 
-// Global Module-Level In-Memory KML Polygon Cache for 0ms instant hole toggling
-const kmlCacheMap = new Map<number, Map<number, LatLng[]>>();
+// Global Module-Level In-Memory KML Boundary Cache for 0ms instant hole toggling
+const boundaryCacheMap = new Map<number, PlotBoundary[]>();
 
 export interface UiSection {
   description: string;
@@ -72,22 +71,24 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
   onHoleChange
 }) => {
   // Dynamic Reference Data options strictly from API / cache
-  const [rawSections, setRawSections] = useState<Array<{ id: number; description: string }>>(() => {
+  const [rawSections, setRawSections] = useState<ReferenceDataSection[]>(() => {
     const cached = getCachedReferenceData();
     if (cached?.section && cached.section.length > 0) {
-      return cached.section.map(s => ({ id: s.id, description: s.description }));
+      return cached.section;
+    }
+    return [];
+  });
+  const [satelliteAnalysisList, setSatelliteAnalysisList] = useState<ReferenceDataAnalysis[]>(() => {
+    const cached = getCachedReferenceData();
+    if (cached?.['satellite Analysis'] && cached['satellite Analysis'].length > 0) {
+      return cached['satellite Analysis'];
     }
     return [];
   });
   const [holeOptions, setHoleOptions] = useState<Array<{ id: number; name: string }>>(() => {
     const cached = getCachedReferenceData();
     if (cached?.holes && cached.holes.length > 0) {
-      return cached.holes
-        .filter(h => {
-          const name = (h.name || '').toLowerCase();
-          return !name.includes('practice') && !name.includes('driving') && !name.includes('all hole');
-        })
-        .map(h => ({ id: h.id, name: h.name }));
+      return cached.holes.map(h => ({ id: h.id, name: h.name }));
     }
     return [];
   });
@@ -95,12 +96,8 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
   const [selectedHoleId, setSelectedHoleId] = useState<number>(() => {
     if (initialHoleId) return initialHoleId;
     const cached = getCachedReferenceData();
-    if (cached?.holes && cached.holes.length > 0) {
-      const firstValid = cached.holes.find(h => {
-        const name = (h.name || '').toLowerCase();
-        return !name.includes('practice') && !name.includes('driving') && !name.includes('all hole');
-      });
-      if (firstValid?.id != null) return firstValid.id;
+    if (cached?.holes && cached.holes.length > 0 && cached.holes[0]?.id != null) {
+      return cached.holes[0].id;
     }
     return 1;
   });
@@ -118,11 +115,10 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
     if (initialHoleId && initialHoleId !== selectedHoleId) {
       setSelectedHoleId(initialHoleId);
       setSelectedSectionName(null);
-      setSelectedDate('');
       setSatelliteDates([]);
       setGridData([]);
-      const cached = getCachedHoleAreaPolygons(initialHoleId) || kmlCacheMap.get(initialHoleId);
-      setKmlPolygons(cached || new Map());
+      const cached = getCachedHoleAreaBoundaries(initialHoleId) || boundaryCacheMap.get(initialHoleId);
+      setHoleBoundaries(cached || []);
       lastFittedKeyRef.current = null;
     }
     if (initialSectionId !== undefined && initialSectionId !== selectedSectionId) {
@@ -147,15 +143,15 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
   const [activeLayer, setActiveLayer] = useState<HoleViewLayer>('SATELLITE');
   const [mapType, setMapType] = useState<'satellite' | 'hybrid' | 'roadmap'>('satellite');
   
-  // 0ms cached polygon initialization
-  const [kmlPolygons, setKmlPolygons] = useState<Map<number, LatLng[]>>(() => {
+  // 0ms cached boundary initialization (preserves all Placemarks per section like GOLF-Master 1 plotBoundaries)
+  const [holeBoundaries, setHoleBoundaries] = useState<PlotBoundary[]>(() => {
     const initId = initialHoleId || 1;
-    return getCachedHoleAreaPolygons(initId) || kmlCacheMap.get(initId) || new Map();
+    return getCachedHoleAreaBoundaries(initId) || boundaryCacheMap.get(initId) || [];
   });
   const [isLoadingKml, setIsLoadingKml] = useState<boolean>(() => {
     const initId = initialHoleId || 1;
-    const cached = getCachedHoleAreaPolygons(initId) || kmlCacheMap.get(initId);
-    return !(cached && cached.size > 0);
+    const cached = getCachedHoleAreaBoundaries(initId) || boundaryCacheMap.get(initId);
+    return !(cached && cached.length > 0);
   });
   const [isLayerExpanded, setIsLayerExpanded] = useState<boolean>(false);
 
@@ -188,23 +184,35 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
   const [showLandscapeDatePicker, setShowLandscapeDatePicker] = useState<boolean>(false);
 
   useEffect(() => {
-    if (selectedSectionId !== null && rawSections.length > 0) {
+    if (selectedSectionId !== null) {
       const match = rawSections.find(s => s.id === selectedSectionId);
-      if (match) {
-        const normName = getCanonicalParentCategory(match.description);
+      const boundaryMatch = holeBoundaries.find(b => b.sectionId === selectedSectionId);
+      const desc = match?.parentDescription || match?.description || boundaryMatch?.sectionDescription;
+      if (desc) {
+        const normName = getCanonicalParentCategory(desc);
         setSelectedSectionName(normName);
       }
     }
-  }, [selectedSectionId, rawSections]);
+  }, [selectedSectionId, rawSections, holeBoundaries]);
 
   const uiSections = useMemo<UiSection[]>(() => {
-    if (!rawSections || rawSections.length === 0) {
+    const combined: Array<{ id: number; description: string }> = [];
+    rawSections.forEach(s => {
+      combined.push({ id: s.id, description: s.parentDescription || s.description });
+    });
+    holeBoundaries.forEach(b => {
+      if (b.sectionId != null && b.sectionDescription) {
+        combined.push({ id: b.sectionId, description: b.sectionDescription });
+      }
+    });
+
+    if (combined.length === 0) {
       return [];
     }
 
-    const filtered = rawSections.filter(s => {
+    const filtered = combined.filter(s => {
       const name = (s.description || '').trim().toLowerCase();
-      return name !== 'all sections' && name !== 'all section' && name !== '' &&
+      return name !== 'all sections' && name !== 'all section' && name !== 'all selection' && name !== '' &&
         !name.includes('practice') && !name.includes('driving') && !name.includes('all hole');
     });
 
@@ -228,11 +236,11 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
     });
 
     return result;
-  }, [rawSections]);
+  }, [rawSections, holeBoundaries]);
 
   const availableSectionIds = useMemo<Set<number>>(() => {
     const set = new Set<number>();
-    kmlPolygons.forEach((_, secId) => set.add(secId));
+    holeBoundaries.forEach(b => set.add(b.sectionId));
     const cachedHole = getCachedHoleSections(selectedHoleId);
     if (cachedHole) {
       cachedHole.forEach(s => {
@@ -246,7 +254,7 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
       if (details && details.length > 0) set.add(secId);
     });
     return set;
-  }, [selectedHoleId, kmlPolygons, tasks, mowingBySection]);
+  }, [selectedHoleId, holeBoundaries, tasks, mowingBySection]);
 
   const filteredUiSections = useMemo<UiSection[]>(() => {
     if (availableSectionIds.size === 0) return uiSections;
@@ -267,57 +275,75 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
     googleMapsApiKey: GOOGLE_MAPS_API_KEY
   });
 
-  const analysisId = activeLayer === 'MOISTURE' ? 20 : 19;
+  // Dynamic analysisId resolution from ReferenceData['satellite Analysis'] matching GOLF-Master 1 header.js
+  const analysisId = useMemo<number | null>(() => {
+    if (activeLayer === 'MOISTURE') {
+      const match = satelliteAnalysisList.find(a => (a.description || '').toLowerCase().includes('moisture'));
+      if (match) return match.id;
+      if (satelliteAnalysisList[1]) return satelliteAnalysisList[1].id;
+      return null;
+    }
+    if (activeLayer === 'VEG_STRESS') {
+      const match = satelliteAnalysisList.find(a => {
+        const d = (a.description || '').toLowerCase();
+        return d.includes('stress') || d.includes('turf') || d.includes('health');
+      });
+      if (match) return match.id;
+      if (satelliteAnalysisList[0]) return satelliteAnalysisList[0].id;
+      return null;
+    }
+    return null;
+  }, [activeLayer, satelliteAnalysisList]);
 
   const kmlSectionKey = useMemo(() => {
-    return Array.from(kmlPolygons.keys()).sort().join(',');
-  }, [kmlPolygons]);
+    return `${holeBoundaries.length}:` + Array.from(new Set(holeBoundaries.map(b => b.sectionId))).sort((a, b) => a - b).join(',');
+  }, [holeBoundaries]);
 
   // Load Reference Data dynamically on mount
   useEffect(() => {
     fetchReferenceData().then(data => {
       if (data) {
         if (data.section && data.section.length > 0) {
-          setRawSections(data.section.map(s => ({ id: s.id, description: s.description })));
+          setRawSections(data.section);
+        }
+        if (data['satellite Analysis'] && data['satellite Analysis'].length > 0) {
+          setSatelliteAnalysisList(data['satellite Analysis']);
+          const ids = data['satellite Analysis'].map(a => a.id).filter((id): id is number => id != null);
+          if (ids.length > 0) {
+            prefetchSatelliteData(ids).catch(() => {});
+          }
         }
         if (data.holes && data.holes.length > 0) {
-          const cleanHoles = data.holes
-            .filter(h => {
-              const name = (h.name || '').toLowerCase();
-              return !name.includes('practice') && !name.includes('driving') && !name.includes('all hole');
-            })
-            .map(h => ({ id: h.id, name: h.name }));
-          if (cleanHoles.length > 0) {
-            setHoleOptions(cleanHoles);
-          }
+          const allHoles = data.holes.map(h => ({ id: h.id, name: h.name }));
+          setHoleOptions(allHoles);
         }
       }
     });
   }, []);
 
-  // Fetch KML polygons when hole changes (0ms cache lookup to prevent map flicker)
+  // Fetch KML boundaries when hole changes (0ms cache lookup to prevent map flicker)
   useEffect(() => {
     let isMounted = true;
-    const cached = getCachedHoleAreaPolygons(selectedHoleId) || kmlCacheMap.get(selectedHoleId);
-    if (cached && cached.size > 0) {
-      kmlCacheMap.set(selectedHoleId, cached);
-      setKmlPolygons(cached);
+    const cached = getCachedHoleAreaBoundaries(selectedHoleId) || boundaryCacheMap.get(selectedHoleId);
+    if (cached && cached.length > 0) {
+      boundaryCacheMap.set(selectedHoleId, cached);
+      setHoleBoundaries(cached);
       setIsLoadingKml(false);
     } else {
       setIsLoadingKml(true);
     }
 
-    fetchHoleAreaPolygons(selectedHoleId)
-      .then((polygons) => {
+    fetchHoleAreaBoundaries(selectedHoleId)
+      .then((boundaries) => {
         if (isMounted) {
-          kmlCacheMap.set(selectedHoleId, polygons);
-          setKmlPolygons(polygons);
+          boundaryCacheMap.set(selectedHoleId, boundaries);
+          setHoleBoundaries(boundaries);
           setIsLoadingKml(false);
           prefetchAdjacentHole(selectedHoleId);
         }
       })
       .catch((err) => {
-        logSafeError('fetchHoleAreaPolygons', err);
+        logSafeError('fetchHoleAreaBoundaries', err);
         if (isMounted) setIsLoadingKml(false);
       });
 
@@ -332,62 +358,96 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
   const currentDateRef = useRef(selectedDate);
   currentDateRef.current = selectedDate;
 
+  // Remembers the user's selected date so switching Hole or Layer (Moisture <-> Turf Health)
+  // keeps that date whenever it is also present in the new dates list (matching GOLF-Master 1 keepDate).
+  const preferredDateRef = useRef<string>('');
+  if (selectedDate) {
+    preferredDateRef.current = selectedDate;
+  }
+
   const currentAnalysisIdRef = useRef(analysisId);
   currentAnalysisIdRef.current = analysisId;
 
-  // Latest values for effects that should run only on their own triggers but still read
-  // current state (adding these as dependencies would re-fetch data or reset selections).
-  const latestRef = useRef({ selectedHoleId, selectedSectionId, selectedTaskId, kmlPolygons, activeLayer, analysisId, selectedUiSection });
-  latestRef.current = { selectedHoleId, selectedSectionId, selectedTaskId, kmlPolygons, activeLayer, analysisId, selectedUiSection };
+  // Latest values for effects that should run only on their own triggers
+  const latestRef = useRef({ selectedHoleId, selectedSectionId, selectedTaskId, holeBoundaries, activeLayer, analysisId, selectedUiSection });
+  latestRef.current = { selectedHoleId, selectedSectionId, selectedTaskId, holeBoundaries, activeLayer, analysisId, selectedUiSection };
 
-  // Fetch Satellite Dates & Points when Hole, Section, or Layer changes (matching Android DynamicHoleView.kt)
+  // Fetch Satellite Dates & Points when Hole or Layer changes (using sectionId=0 like GOLF-Master 1 classification.js)
   useEffect(() => {
     if (activeLayer === 'SATELLITE' || activeLayer === 'LANDSCAPE') {
       setSatelliteDates([]);
-      setSelectedDate('');
       setGridData([]);
       setIsLoadingGrid(false);
+      return;
+    }
+
+    if (!analysisId) {
+      // Waiting for ReferenceData to resolve dynamic satelliteAnalysisId
+      setIsLoadingGrid(true);
       return;
     }
 
     let isMounted = true;
     const targetHoleId = selectedHoleId;
     const targetAnalysisId = analysisId;
-    // kmlSectionKey (a dependency) changes whenever the outlines do
-    const { kmlPolygons } = latestRef.current;
-    const knownSecIds = kmlPolygons.size > 0 ? Array.from(kmlPolygons.keys()) : undefined;
-    const targetSecIds = selectedUiSection ? selectedUiSection.sectionIds : selectedSectionId;
+
+    const pickTargetDate = (dates: string[]): string => {
+      const preferred = preferredDateRef.current || currentDateRef.current;
+      if (preferred && dates.includes(preferred)) {
+        return preferred;
+      }
+      return dates[0];
+    };
 
     // Check cache first for 0ms instant display
-    const cachedDates = getCachedSatelliteDates(targetHoleId, targetSecIds, targetAnalysisId);
+    const cachedDates = getCachedSatelliteDates(targetHoleId, null, targetAnalysisId);
     if (cachedDates && cachedDates.length > 0) {
       setSatelliteDates(cachedDates);
-      const firstDate = cachedDates[0];
-      setSelectedDate(firstDate);
-      const cachedGrid = getCachedSatelliteGridData(targetHoleId, targetSecIds, firstDate, targetAnalysisId);
+      const chosenDate = pickTargetDate(cachedDates);
+      preferredDateRef.current = chosenDate;
+      currentDateRef.current = chosenDate;
+      setSelectedDate(chosenDate);
+      const cachedGrid = getCachedSatelliteGridData(targetHoleId, null, chosenDate, targetAnalysisId);
       if (cachedGrid && cachedGrid.length > 0) {
         setGridData(cachedGrid);
         setIsLoadingGrid(false);
+      } else {
+        setGridData([]);
+        setIsLoadingGrid(true);
       }
     } else {
+      setGridData([]);
       setIsLoadingGrid(true);
     }
 
-    fetchSatelliteDates(targetHoleId, targetSecIds, targetAnalysisId, knownSecIds)
+    fetchSatelliteDates(targetHoleId, null, targetAnalysisId)
       .then((dates) => {
-        if (!isMounted || currentHoleIdRef.current !== targetHoleId) return;
+        if (
+          !isMounted ||
+          currentHoleIdRef.current !== targetHoleId ||
+          currentAnalysisIdRef.current !== targetAnalysisId
+        ) {
+          return;
+        }
         setSatelliteDates(dates);
         if (dates.length > 0) {
-          const firstDate = dates[0];
-          setSelectedDate(firstDate);
-          const cachedGrid = getCachedSatelliteGridData(targetHoleId, targetSecIds, firstDate, targetAnalysisId);
+          const chosenDate = pickTargetDate(dates);
+          preferredDateRef.current = chosenDate;
+          currentDateRef.current = chosenDate;
+          setSelectedDate(chosenDate);
+          const cachedGrid = getCachedSatelliteGridData(targetHoleId, null, chosenDate, targetAnalysisId);
           if (cachedGrid && cachedGrid.length > 0) {
             setGridData(cachedGrid);
             setIsLoadingGrid(false);
           } else {
-            fetchSatelliteGridData(targetHoleId, targetSecIds, firstDate, targetAnalysisId, knownSecIds)
+            fetchSatelliteGridData(targetHoleId, null, chosenDate, targetAnalysisId)
               .then((grid) => {
-                if (isMounted && currentHoleIdRef.current === targetHoleId) {
+                if (
+                  isMounted &&
+                  currentHoleIdRef.current === targetHoleId &&
+                  currentAnalysisIdRef.current === targetAnalysisId &&
+                  currentDateRef.current === chosenDate
+                ) {
                   setGridData(grid);
                   setIsLoadingGrid(false);
                 }
@@ -410,21 +470,19 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [selectedHoleId, selectedSectionId, activeLayer, analysisId, kmlSectionKey, selectedUiSection]);
+  }, [selectedHoleId, activeLayer, analysisId]);
 
   // Fetch Satellite Grid Data when user explicitly picks a date from dropdown
   useEffect(() => {
-    // Runs when the chosen date changes; hole, layer and section changes are handled by the dates effect
-    const { activeLayer, selectedHoleId, analysisId, selectedUiSection, selectedSectionId, kmlPolygons } = latestRef.current;
-    if (!selectedDate || activeLayer === 'SATELLITE' || activeLayer === 'LANDSCAPE') return;
+    const { activeLayer, selectedHoleId, analysisId } = latestRef.current;
+    if (!selectedDate || !analysisId || activeLayer === 'SATELLITE' || activeLayer === 'LANDSCAPE') return;
 
     let isMounted = true;
     const targetHoleId = selectedHoleId;
     const targetDate = selectedDate;
     const targetAnalysisId = analysisId;
-    const targetSecIds = selectedUiSection ? selectedUiSection.sectionIds : selectedSectionId;
 
-    const cachedGrid = getCachedSatelliteGridData(targetHoleId, targetSecIds, targetDate, targetAnalysisId);
+    const cachedGrid = getCachedSatelliteGridData(targetHoleId, null, targetDate, targetAnalysisId);
     if (cachedGrid && cachedGrid.length > 0) {
       setGridData(cachedGrid);
       setIsLoadingGrid(false);
@@ -432,8 +490,7 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
     }
 
     setIsLoadingGrid(true);
-    const knownSecIds = kmlPolygons.size > 0 ? Array.from(kmlPolygons.keys()) : undefined;
-    fetchSatelliteGridData(targetHoleId, targetSecIds, targetDate, targetAnalysisId, knownSecIds)
+    fetchSatelliteGridData(targetHoleId, null, targetDate, targetAnalysisId)
       .then((grid) => {
         if (
           isMounted &&
@@ -505,7 +562,7 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
 
       // 1. All sections with KML outlines on this hole
       // kmlSectionKey (a dependency) changes whenever the outlines do
-      latestRef.current.kmlPolygons.forEach((_, id) => candidateSecIds.add(id));
+      latestRef.current.holeBoundaries.forEach(b => candidateSecIds.add(b.sectionId));
 
       // 2. All sections from HoleArea for this hole (Tee, Approach, Fairway, Green)
       let holeSecs = getCachedHoleSections(selectedHoleId);
@@ -569,6 +626,9 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
 
   // Helper to find the section description for any section ID on the current hole
   const getSectionDescription = useCallback((secId: number): string => {
+    const fromBoundary = holeBoundaries.find(b => b.sectionId === secId)?.sectionDescription;
+    if (fromBoundary) return fromBoundary.trim();
+
     const cachedHoleSecs = getCachedHoleSections(selectedHoleId) || [];
     const fromHole = cachedHoleSecs.find(s => s.id === secId)?.description;
     if (fromHole) return fromHole.trim();
@@ -583,7 +643,7 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
     if (fromMowing) return fromMowing.trim();
 
     return '';
-  }, [selectedHoleId, rawSections, tasks, mowingBySection]);
+  }, [selectedHoleId, holeBoundaries, rawSections, tasks, mowingBySection]);
 
   // Compute stripe layers per section using MowingPatternResolver (with canonical category & Tee fallback)
   const stripeAxesBySection = useMemo<Map<number, number[]>>(() => {
@@ -592,9 +652,10 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
     }
 
     const result = new Map<number, number[]>();
+    const distinctSecIds = Array.from(new Set(holeBoundaries.map(b => b.sectionId)));
 
-    // For every polygon on this hole:
-    kmlPolygons.forEach((_, secId) => {
+    // For every section on this hole:
+    distinctSecIds.forEach(secId => {
       const secDesc = getSectionDescription(secId);
       const cat = getCanonicalParentCategory(secDesc);
 
@@ -657,7 +718,7 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
     });
 
     return result;
-  }, [mowingResultReady, activeLayer, kmlPolygons, mowingBySection, getSectionDescription]);
+  }, [mowingResultReady, activeLayer, holeBoundaries, mowingBySection, getSectionDescription]);
 
   // Stable view of the stripe layers for drawing: while mowing data is (re)loading keep showing the
   // last result, and only hand out a new Map when the stripe content actually changes. Without this
@@ -855,14 +916,14 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
       return;
     }
 
-    // Content signature: section ids, their stripe axes and polygon shapes
-    const sig = Array.from(kmlPolygons.entries())
-      .sort((a, b) => a[0] - b[0])
-      .map(([secId, pts]) => {
+    // Content signature: boundary index, section ids, their stripe axes and polygon shapes
+    const sig = holeBoundaries
+      .map((b, idx) => {
+        const pts = b.paths;
         const first = pts[0];
         const last = pts[pts.length - 1];
-        const axes = stableStripeAxesBySection.get(secId) || [];
-        return `${secId}:${axes.join(',')}:${pts.length}:${first?.lat},${first?.lng}:${last?.lat},${last?.lng}`;
+        const axes = stableStripeAxesBySection.get(b.sectionId) || [];
+        return `${idx}:${b.sectionId}:${axes.join(',')}:${pts.length}:${first?.lat},${first?.lng}:${last?.lat},${last?.lng}`;
       })
       .join('|');
     if (sig === mowingOverlaySigRef.current && mowingGroundOverlaysRef.current.size > 0) return;
@@ -872,7 +933,7 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
 
     // One geographic stripe pivot for the whole hole, so overlapping sections line up
     const allPoints: LatLng[] = [];
-    kmlPolygons.forEach((pts) => allPoints.push(...pts));
+    holeBoundaries.forEach((b) => allPoints.push(...b.paths));
     if (allPoints.length === 0) return;
     const holeBounds = computePolygonBounds(allPoints);
     const anchor: LatLng = {
@@ -882,16 +943,18 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
 
     // Largest sections first: GroundOverlays stack in the order they are added, so smaller
     // sections (tees, greens) sit on top of the larger ones around them.
-    const ordered = Array.from(kmlPolygons.entries())
-      .filter(([, pts]) => pts && pts.length >= 3)
-      .map(([secId, pts]) => {
+    const ordered = holeBoundaries
+      .map((boundary, idx) => ({ boundary, idx }))
+      .filter(({ boundary }) => boundary.paths && boundary.paths.length >= 3)
+      .map(({ boundary, idx }) => {
+        const pts = boundary.paths;
         const b = computePolygonBounds(pts);
         const area = (b.northeast.lat - b.southwest.lat) * (b.northeast.lng - b.southwest.lng);
-        return { secId, pts, b, area };
+        return { idx, secId: boundary.sectionId, pts, b, area };
       })
       .sort((x, y) => y.area - x.area);
 
-    ordered.forEach(({ secId, pts, b }) => {
+    ordered.forEach(({ idx, secId, pts, b }) => {
       const axes = stableStripeAxesBySection.get(secId) || [];
       const dataUrl = axes.length > 0
         ? createMowingStripeOverlay(axes, pts, b, anchor)
@@ -907,9 +970,9 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
         clickable: false
       });
       overlay.setMap(mapInstance);
-      mowingGroundOverlaysRef.current.set(secId, overlay);
+      mowingGroundOverlaysRef.current.set(idx, overlay);
     });
-  }, [mapInstance, activeLayer, stableStripeAxesBySection, kmlPolygons, clearMowingOverlays]);
+  }, [mapInstance, activeLayer, stableStripeAxesBySection, holeBoundaries, clearMowingOverlays]);
 
   // Remove mowing overlays when the screen unmounts
   useEffect(() => clearMowingOverlays, [clearMowingOverlays]);
@@ -917,11 +980,11 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
   // Compute centroid & bounds strictly from KML boundary points (prevents grid re-fetching map camera fluctuations)
   const kmlBoundaryPoints = useMemo(() => {
     const pts: LatLng[] = [];
-    kmlPolygons.forEach((points) => {
-      pts.push(...points);
+    holeBoundaries.forEach((b) => {
+      pts.push(...b.paths);
     });
     return pts;
-  }, [kmlPolygons]);
+  }, [holeBoundaries]);
 
   const centroid = useMemo(() => {
     if (kmlBoundaryPoints.length === 0) return getDefaultCenter();
@@ -933,32 +996,25 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
     };
   }, [kmlBoundaryPoints]);
 
-  // Generate High-Precision Gapless Grid Squares strictly bounded by current hole sections
-  const computed10mGrid = useMemo(() => {
-    if (activeLayer === 'SATELLITE' || gridData.length === 0 || kmlPolygons.size === 0) return [];
-
-    const cacheKey = `${selectedHoleId}_${kmlPolygons.size}`;
-    let baseCells = holeBaseCellsCache.get(cacheKey);
-    if (!baseCells || baseCells.length === 0) {
-      baseCells = [];
-      const holeCentroidLat = centroid.lat || 19.05;
-      kmlPolygons.forEach((points, secId) => {
-        baseCells!.push(...computeBaseGridCellsForSection(secId, points, selectedHoleId, holeCentroidLat));
-      });
-      if (baseCells.length > 0) {
-        holeBaseCellsCache.set(cacheKey, baseCells);
-      }
+  // Active section IDs filter matching GOLF-Master 1 window.activeSectionIds
+  const activeSectionIds = useMemo<number[]>(() => {
+    if (selectedUiSection && selectedUiSection.sectionIds.length > 0) {
+      return selectedUiSection.sectionIds;
     }
+    if (selectedSectionId !== null) {
+      return [selectedSectionId];
+    }
+    return [];
+  }, [selectedUiSection, selectedSectionId]);
 
-    const filteredCells = selectedUiSection 
-      ? baseCells.filter(c => selectedUiSection.sectionIds.includes(c.sectionId))
-      : baseCells;
-
-    const validHolePoints = gridData.filter(p => !p.hole_id || p.hole_id === selectedHoleId);
-    if (validHolePoints.length === 0) return [];
-
-    return colorBaseGridCells(filteredCells, validHolePoints, activeLayer === 'MOISTURE', selectedHoleId);
-  }, [activeLayer, kmlPolygons, selectedUiSection, selectedHoleId, gridData, centroid.lat]);
+  // Generate 10m Turf.js squareGrid cells clipped to KML boundaries & colored via spatial hash
+  // (100% identical to GOLF-Master 1 analyzeSelected() in static/js/classification.js)
+  const computed10mGrid = useMemo(() => {
+    if (activeLayer === 'SATELLITE' || activeLayer === 'LANDSCAPE' || gridData.length === 0 || holeBoundaries.length === 0) {
+      return [];
+    }
+    return generateDashboardGrid(holeBoundaries, gridData, activeSectionIds, rawSections);
+  }, [activeLayer, holeBoundaries, gridData, activeSectionIds, rawSections]);
 
   const lastFittedKeyRef = useRef<string | null>(null);
 
@@ -998,15 +1054,25 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
   // Compute section centroids for placing task markers accurately on Google Maps
   const sectionCentroids = useMemo(() => {
     const map = new Map<number, LatLng>();
-    kmlPolygons.forEach((pts, secId) => {
-      if (pts.length > 0) {
-        const latSum = pts.reduce((acc, p) => acc + p.lat, 0);
-        const lngSum = pts.reduce((acc, p) => acc + p.lng, 0);
-        map.set(secId, { lat: latSum / pts.length, lng: lngSum / pts.length });
+    const sums = new Map<number, { lat: number; lng: number; count: number }>();
+    holeBoundaries.forEach((b) => {
+      if (b.paths.length > 0) {
+        const cur = sums.get(b.sectionId) || { lat: 0, lng: 0, count: 0 };
+        b.paths.forEach(p => {
+          cur.lat += p.lat;
+          cur.lng += p.lng;
+          cur.count += 1;
+        });
+        sums.set(b.sectionId, cur);
+      }
+    });
+    sums.forEach((val, secId) => {
+      if (val.count > 0) {
+        map.set(secId, { lat: val.lat / val.count, lng: val.lng / val.count });
       }
     });
     return map;
-  }, [kmlPolygons]);
+  }, [holeBoundaries]);
 
   // Auto-pan to selected task pin on Google Maps
   useEffect(() => {
@@ -1036,15 +1102,15 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
 
   // Native Google Maps JS Polygon overlays for 0ms ultra-fast 60 FPS rendering
   const gridPolygonsRef = useRef<any[]>([]);
-  const kmlPolygonMapRef = useRef<Map<number, any>>(new Map());
+  const kmlPolygonsListRef = useRef<any[]>([]);
 
-  // 1. Draw Double-Buffered Native Grid Tiles directly on Google Map (zero 1-frame blank gap)
+  // 1. Draw Double-Buffered Native Grid Tiles directly on Google Map (matching GOLF-Master 1 classification.js lines 284-289)
   useEffect(() => {
     if (!mapInstance || !window.google) return;
 
     const oldPolys = [...gridPolygonsRef.current];
 
-    if (activeLayer === 'SATELLITE') {
+    if (activeLayer === 'SATELLITE' || activeLayer === 'LANDSCAPE') {
       oldPolys.forEach((p: any) => p.setMap(null));
       gridPolygonsRef.current = [];
       return;
@@ -1056,10 +1122,10 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
         paths: sq.bounds,
         fillColor: sq.color,
         fillOpacity: 1.0,
-        strokeColor: '#FFFFFF',
+        strokeColor: '#ffffff',
         strokeOpacity: 0.6,
-        strokeWeight: 0.8,
-        zIndex: 100,
+        strokeWeight: 0.5,
+        zIndex: 110,
         clickable: false,
         map: mapInstance
       });
@@ -1079,90 +1145,95 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
     };
   }, [mapInstance, activeLayer, computed10mGrid]);
 
-  const currentRenderedHoleIdRef = useRef<number | null>(null);
+  // ─── DEBUG: API point markers (TEMPORARY — set to false or remove after diagnosis) ──
+  // Draws a red dot at every API satellite point (lat/long) for the hole on screen,
+  // labelled with its colour_code, matching the debug overlay added to GOLF-Master 1 classification.js.
+  const DEBUG_SHOW_API_POINTS = true;
+  useEffect(() => {
+    if (!DEBUG_SHOW_API_POINTS || !mapInstance || !window.google) return;
+    if (activeLayer === 'SATELLITE' || activeLayer === 'LANDSCAPE' || gridData.length === 0 || holeBoundaries.length === 0) return;
 
-  // 2. Draw & Update In-Place Native White KML Section Outlines (zero flicker on section switch)
+    const holeIds = new Set(holeBoundaries.map(b => parseInt(String(b.holeId), 10) || 0));
+    const markers: any[] = [];
+    gridData.forEach((p) => {
+      const hId = p.hole_id ? parseInt(String(p.hole_id), 10) : 0;
+      if (!holeIds.has(hId)) return;
+      const lat = parseFloat(String(p.latitude));
+      const lng = parseFloat(String(p.longitude));
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+      const code = String(p.colour_code || p.colour_id || '');
+      markers.push(new window.google.maps.Marker({
+        position: { lat, lng },
+        map: mapInstance,
+        zIndex: 1000,
+        clickable: true,
+        title: `${code} | ${lat.toFixed(7)}, ${lng.toFixed(7)} | hole ${hId} sec ${p.section_id}`,
+        icon: { path: window.google.maps.SymbolPath.CIRCLE, scale: 3, fillColor: '#ff0000', fillOpacity: 1, strokeColor: '#ffffff', strokeWeight: 1, labelOrigin: new window.google.maps.Point(0, 4) },
+        label: { text: code, color: '#ffffff', fontSize: '9px', fontWeight: 'bold', className: 'debug-api-point-label' }
+      }));
+    });
+
+    return () => {
+      markers.forEach((m: any) => m.setMap(null));
+    };
+  }, [mapInstance, activeLayer, gridData, holeBoundaries]);
+
+  const currentRenderedHoleKeyRef = useRef<string | null>(null);
+
+  // 2. Draw & Update Native White KML Section Outlines (matching GOLF-Master 1 map.js lines 646-655 & classification.js lines 174-184)
   useEffect(() => {
     if (!mapInstance || !window.google) return;
 
-    let needsRebuild = false;
-    if (currentRenderedHoleIdRef.current !== selectedHoleId || kmlPolygonMapRef.current.size !== kmlPolygons.size) {
-      needsRebuild = true;
-    } else {
-      kmlPolygons.forEach((_, secId) => {
-        if (!kmlPolygonMapRef.current.has(secId)) needsRebuild = true;
-      });
-    }
+    const holeKey = `${selectedHoleId}:${holeBoundaries.length}`;
+    const needsRebuild = currentRenderedHoleKeyRef.current !== holeKey || kmlPolygonsListRef.current.length !== holeBoundaries.length;
+
+    const isBoundaryVisible = (secId: number) =>
+      activeLayer === 'LANDSCAPE' ||
+      (activeSectionIds.length > 0 ? activeSectionIds.includes(secId) : true);
 
     if (needsRebuild) {
-      currentRenderedHoleIdRef.current = selectedHoleId;
-      kmlPolygonMapRef.current.forEach((p: any) => p.setMap(null));
-      kmlPolygonMapRef.current.clear();
+      currentRenderedHoleKeyRef.current = holeKey;
+      kmlPolygonsListRef.current.forEach((p: any) => p.setMap(null));
+      kmlPolygonsListRef.current = [];
 
-      kmlPolygons.forEach((points, secId) => {
-        const isHighlighted = activeLayer === 'LANDSCAPE' || (selectedUiSection 
-          ? selectedUiSection.sectionIds.includes(secId)
-          : (selectedSectionId === null || selectedSectionId === secId));
-
-        // Section fills (solid or striped) are drawn as GroundOverlays; polygons are outlines only
-        const strokeColor = activeLayer === 'MOISTURE' ? '#90CAF9' : '#FFFFFF';
-        const fillColor = 'transparent';
-        const fillOpacity = 0;
+      holeBoundaries.forEach((b) => {
+        const visible = isBoundaryVisible(b.sectionId);
+        const fillOpacity = activeLayer === 'LANDSCAPE' ? 0 : 0.1;
 
         const poly = new window.google.maps.Polygon({
-          paths: points,
-          fillColor: fillColor,
-          fillOpacity: fillOpacity,
-          strokeColor: strokeColor,
+          paths: b.paths,
+          fillColor: '#FFFFFF',
+          fillOpacity,
+          strokeColor: '#FFFFFF',
           strokeOpacity: 1.0,
-          strokeWeight: 2.5,
-          zIndex: 120,
+          strokeWeight: 2,
+          zIndex: 100,
           clickable: false,
-          map: isHighlighted ? mapInstance : null
+          map: visible ? mapInstance : null
         });
-        kmlPolygonMapRef.current.set(secId, poly);
+        kmlPolygonsListRef.current.push(poly);
       });
     } else {
-      // In-place visibility & styling update matching Android DynamicHoleView.kt
-      kmlPolygons.forEach((points, secId) => {
-        const poly = kmlPolygonMapRef.current.get(secId);
-        const isHighlighted = activeLayer === 'LANDSCAPE' || (selectedUiSection 
-          ? selectedUiSection.sectionIds.includes(secId)
-          : (selectedSectionId === null || selectedSectionId === secId));
-
-        // Section fills (solid or striped) are drawn as GroundOverlays; polygons are outlines only
-        const strokeColor = activeLayer === 'MOISTURE' ? '#90CAF9' : '#FFFFFF';
-        const fillColor = 'transparent';
-        const fillOpacity = 0;
+      holeBoundaries.forEach((b, idx) => {
+        const poly = kmlPolygonsListRef.current[idx];
+        const visible = isBoundaryVisible(b.sectionId);
+        const fillOpacity = activeLayer === 'LANDSCAPE' ? 0 : 0.1;
 
         if (poly) {
           poly.setOptions({
-            paths: points,
-            fillColor,
+            paths: b.paths,
+            fillColor: '#FFFFFF',
             fillOpacity,
-            strokeColor,
+            strokeColor: '#FFFFFF',
             strokeOpacity: 1.0,
-            strokeWeight: 2.5,
-            zIndex: 120,
-            map: isHighlighted ? mapInstance : null
+            strokeWeight: 2,
+            zIndex: 100,
+            map: visible ? mapInstance : null
           });
-        } else if (isHighlighted) {
-          const newPoly = new window.google.maps.Polygon({
-            paths: points,
-            fillColor: fillColor,
-            fillOpacity: fillOpacity,
-            strokeColor: strokeColor,
-            strokeOpacity: 1.0,
-            strokeWeight: 2.5,
-            zIndex: 120,
-            clickable: false,
-            map: mapInstance
-          });
-          kmlPolygonMapRef.current.set(secId, newPoly);
         }
       });
     }
-  }, [mapInstance, kmlPolygons, selectedSectionId, selectedUiSection, activeLayer, selectedHoleId]);
+  }, [mapInstance, holeBoundaries, activeSectionIds, activeLayer, selectedHoleId]);
 
   const layerOptions: Array<{ id: HoleViewLayer; label: string; image: string }> = [
     { id: 'SATELLITE', label: 'SATELLITE', image: '/assets/img_layer_satellite.png' },
@@ -1239,12 +1310,11 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
                 setSelectedHoleId(newHoleId);
                 setSelectedSectionName(null);
                 setSelectedSectionId(null);
-                setSelectedDate('');
                 setSatelliteDates([]);
                 setGridData([]);
-                setKmlPolygons(new Map());
+                const cached = getCachedHoleAreaBoundaries(newHoleId) || boundaryCacheMap.get(newHoleId);
+                setHoleBoundaries(cached || []);
                 lastFittedKeyRef.current = null;
-                clearL1GridCache();
                 onHoleChange?.(newHoleId, null);
               }}
               style={{
@@ -1333,11 +1403,14 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
                 }}
               >
                 <option value="">All Sections</option>
-                {filteredUiSections.map(sec => (
-                  <option key={sec.description} value={sec.description}>
-                    {sec.description}
-                  </option>
-                ))}
+                {filteredUiSections.map(sec => {
+                  const isTee = sec.description.trim().toLowerCase() === 'tee';
+                  return (
+                    <option key={sec.description} value={sec.description} disabled={isTee}>
+                      {sec.description}
+                    </option>
+                  );
+                })}
               </select>
               <ChevronDown size={18} color="#F2F2F2" style={{ position: 'absolute', right: 10, top: 12, pointerEvents: 'none' }} />
             </div>
@@ -1350,7 +1423,12 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
             <div style={{ flex: 1, position: 'relative' }}>
               <select
                 value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
+                onChange={(e) => {
+                  const newDate = e.target.value;
+                  preferredDateRef.current = newDate;
+                  currentDateRef.current = newDate;
+                  setSelectedDate(newDate);
+                }}
                 style={{
                   width: '100%',
                   padding: '10px 12px',
@@ -1366,7 +1444,9 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
                 }}
               >
                 {satelliteDates.length === 0 ? (
-                  <option value="">No dates available</option>
+                  <option value={selectedDate || ''}>
+                    {selectedDate ? selectedDate : isLoadingGrid ? 'Loading dates…' : 'No dates available'}
+                  </option>
                 ) : (
                   satelliteDates.map(d => (
                     <option key={d} value={d}>
@@ -1705,13 +1785,13 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
                 key={card.sectionId}
                 onClick={() => {
                   setSelectedMowingSectionId(card.sectionId);
-                  let points = kmlPolygons.get(card.sectionId);
+                  let points = holeBoundaries.find(b => b.sectionId === card.sectionId)?.paths;
                   if (!points || points.length === 0) {
                     const cardTitleLower = card.title.toLowerCase();
-                    for (const [sid, pts] of kmlPolygons.entries()) {
-                      const desc = getSectionDescription(sid);
+                    for (const b of holeBoundaries) {
+                      const desc = getSectionDescription(b.sectionId);
                       if (getCanonicalParentCategory(desc).toLowerCase() === cardTitleLower) {
-                        points = pts;
+                        points = b.paths;
                         break;
                       }
                     }
@@ -1851,7 +1931,7 @@ export const HoleViewScreen: React.FC<HoleViewScreenProps> = ({
         )}
 
         {/* Lightweight Spinner ONLY if initial KML polygons are downloading and map is completely empty */}
-        {isLoadingKml && kmlPolygons.size === 0 && (
+        {isLoadingKml && holeBoundaries.length === 0 && (
           <div style={{
             position: 'absolute',
             top: 0,

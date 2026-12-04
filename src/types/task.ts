@@ -122,6 +122,8 @@ export interface HomeTaskUi {
   createdBy?: string;
   assignedTo?: string;
   senderUserId?: string;
+  /** Numeric user id the task is assigned to (latest taskLogs[].userId). */
+  assignedUserId?: number;
 }
 
 export type FilterType = 'ALL' | 'PEST' | 'FERTILIZER' | 'VEG_STRESS' | 'MOISTURE' | 'GENERAL';
@@ -132,5 +134,5 @@ export interface FilterOption {
   categoryDescription: string;
 }
 
-export type HomeSortMode = 'All' | 'Latest' | 'Urgent' | 'Oldest' | 'Date';
+export type HomeSortMode = 'All' | 'MyTasks' | 'Latest' | 'Urgent' | 'Oldest' | 'Date';
 export type HomeTaskTab = 'Active' | 'Completed';

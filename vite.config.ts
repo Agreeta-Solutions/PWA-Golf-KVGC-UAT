@@ -3,6 +3,10 @@ import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 import { S3Client, ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { fileURLToPath } from 'node:url';
+import dns from 'node:dns';
+
+// Prefer IPv4 so Node fetch/undici doesn't stall 10s on unreachable IPv6 routes
+dns.setDefaultResultOrder('ipv4first');
 
 // Dev-only: the server auth logic in ./api is loaded on demand when the dev/preview
 // server handles an /api/auth request. Production builds (Amplify) never load it,
@@ -441,24 +445,28 @@ export default defineConfig(({ mode }) => {
               urlPattern: /^\/api\/kml-proxy/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'kml-boundary-cache',
+                cacheName: 'kml-boundary-cache-v2',
                 expiration: {
-                  maxEntries: 100,
-                  maxAgeSeconds: 30 * 24 * 60 * 60 // 30 Days
+                  maxEntries: 200,
+                  maxAgeSeconds: 7 * 24 * 60 * 60 // 7 Days
                 },
                 cacheableResponse: {
-                  statuses: [0, 200]
+                  statuses: [200]
                 }
               }
             },
             {
               urlPattern: /^\/api\/ReferenceData/i,
-              handler: 'StaleWhileRevalidate',
+              handler: 'NetworkFirst',
               options: {
-                cacheName: 'reference-data-cache',
+                cacheName: 'reference-data-cache-v2',
+                networkTimeoutSeconds: 4,
                 expiration: {
                   maxEntries: 20,
-                  maxAgeSeconds: 7 * 24 * 60 * 60 // 7 Days
+                  maxAgeSeconds: 24 * 60 * 60 // 1 Day
+                },
+                cacheableResponse: {
+                  statuses: [200]
                 }
               }
             }

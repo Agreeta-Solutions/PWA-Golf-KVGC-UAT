@@ -56,6 +56,18 @@ export interface LatLng {
   lng: number;
 }
 
+export interface PlotBoundary {
+  holeId: number;
+  sectionId: number;
+  sectionDescription?: string;
+  /** Closed [lng, lat] polygon ring matching GOLF-Master 1 parseKMLWithMetadata */
+  coords: Array<[number, number]>;
+  /** Google Maps { lat, lng } polygon path */
+  paths: LatLng[];
+  /** Turf.js polygon feature */
+  boundary?: any;
+}
+
 export interface SatelliteDateItem {
   date: string;
 }
@@ -75,7 +87,7 @@ export interface SatelliteGridItem {
   latitude: number;
   longitude: number;
   colour_code?: string;
-  colour_id?: number;
+  colour_id?: number | string;
 }
 
 export interface SatelliteGridResponse {

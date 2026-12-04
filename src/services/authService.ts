@@ -6,8 +6,10 @@ const STORAGE_KEY_HASH = 'gs_auth_hash';
 const STORAGE_KEY_FIRSTNAME = 'gs_auth_firstname';
 const STORAGE_KEY_USERID = 'gs_auth_userid';
 const STORAGE_KEY_ROLEID = 'gs_auth_roleid';
+const STORAGE_KEY_ROLEDESC = 'gs_auth_roledesc';
 const STORAGE_KEY_TIMESTAMP = 'gs_auth_timestamp';
 const STORAGE_KEY_API_BASE = 'gs_auth_apibase';
+const STORAGE_KEY_USER_PK = 'gs_auth_user_pk';
 
 /**
  * Authenticates user via the server-side login endpoint (/api/auth/login).
@@ -36,6 +38,15 @@ export async function loginUser(username: string, password: string): Promise<Use
       const rawUserId = data.userId || userDto?.userId || userDto?.id;
       const hashedPassword = data.passwordHash;
       const roleId = data.roleId ?? userDto?.roleId;
+      const rawRoleDescription =
+        data.roleDescription ??
+        userDto?.roleDescription ??
+        data.role ??
+        userDto?.role;
+      const roleDescription =
+        typeof rawRoleDescription === 'string' && rawRoleDescription.trim()
+          ? rawRoleDescription.trim()
+          : undefined;
       const apiBaseUrl = data.apiBaseUrl;
 
       if (!rawUserId || !hashedPassword) {
@@ -43,14 +54,29 @@ export async function loginUser(username: string, password: string): Promise<Use
       }
 
       const numericUserId = String(rawUserId);
+      const userPrimaryKey =
+        data.userPrimaryKey !== undefined && data.userPrimaryKey !== null && Number.isFinite(Number(data.userPrimaryKey))
+          ? Number(data.userPrimaryKey)
+          : undefined;
+      if (userPrimaryKey === undefined) {
+        throw new Error('Authentication response failed: user could not be identified.');
+      }
 
       // Save user session details safely
       localStorage.setItem(STORAGE_KEY_USER, cleanUsername);
       localStorage.setItem(STORAGE_KEY_HASH, hashedPassword);
       localStorage.setItem(STORAGE_KEY_FIRSTNAME, firstName);
       localStorage.setItem(STORAGE_KEY_USERID, numericUserId);
+      localStorage.setItem(STORAGE_KEY_USER_PK, String(userPrimaryKey));
       if (roleId !== undefined && roleId !== null) {
         localStorage.setItem(STORAGE_KEY_ROLEID, String(roleId));
+      } else {
+        localStorage.removeItem(STORAGE_KEY_ROLEID);
+      }
+      if (roleDescription) {
+        localStorage.setItem(STORAGE_KEY_ROLEDESC, roleDescription);
+      } else {
+        localStorage.removeItem(STORAGE_KEY_ROLEDESC);
       }
       localStorage.setItem(STORAGE_KEY_TIMESTAMP, String(Date.now()));
       const configuredEnvBase = (import.meta.env.VITE_API_BASE_URL as string)?.trim()?.replace(/\/+$/, '')?.replace(/\/api\/?$/i, '')?.replace(/\/+$/, '');
@@ -64,7 +90,10 @@ export async function loginUser(username: string, password: string): Promise<Use
         passwordHash: hashedPassword,
         firstName,
         userId: numericUserId,
+        userPrimaryKey,
         roleId,
+        roleDescription,
+        role: roleDescription,
         loginTimestamp: Date.now(),
         isAuthenticated: true,
         apiBaseUrl
@@ -89,7 +118,9 @@ export function getStoredSession(): UserSession | null {
   const passwordHash = localStorage.getItem(STORAGE_KEY_HASH);
   const firstName = localStorage.getItem(STORAGE_KEY_FIRSTNAME) || '';
   const userId = localStorage.getItem(STORAGE_KEY_USERID) || '';
+  const userPkStr = localStorage.getItem(STORAGE_KEY_USER_PK);
   const roleIdStr = localStorage.getItem(STORAGE_KEY_ROLEID);
+  const roleDescription = localStorage.getItem(STORAGE_KEY_ROLEDESC) || undefined;
   const timestampStr = localStorage.getItem(STORAGE_KEY_TIMESTAMP);
   const configuredEnvBase = (import.meta.env.VITE_API_BASE_URL as string)?.trim()?.replace(/\/+$/, '')?.replace(/\/api\/?$/i, '')?.replace(/\/+$/, '');
   const storedApiBase = localStorage.getItem(STORAGE_KEY_API_BASE)?.trim()?.replace(/\/+$/, '')?.replace(/\/api\/?$/i, '')?.replace(/\/+$/, '');
@@ -115,13 +146,23 @@ export function getStoredSession(): UserSession | null {
     return null;
   }
 
+  // The user is identified at login: a session saved before the primary key was stored must log in again
+  const userPrimaryKey = userPkStr && Number.isFinite(Number(userPkStr)) ? Number(userPkStr) : undefined;
+  if (username && passwordHash && userPrimaryKey === undefined) {
+    clearSession();
+    return null;
+  }
+
   if (username && passwordHash) {
     return {
       username,
       passwordHash,
       firstName,
       userId,
+      userPrimaryKey,
       roleId: roleIdStr ? parseInt(roleIdStr, 10) : undefined,
+      roleDescription,
+      role: roleDescription,
       loginTimestamp: timestampStr ? parseInt(timestampStr, 10) : undefined,
       isAuthenticated: true,
       apiBaseUrl
@@ -136,11 +177,29 @@ export function clearSession(): void {
     localStorage.removeItem(`gs:${userId}:notifications`);
   }
   localStorage.removeItem('gs_pwa_notifications');
+  localStorage.removeItem('gs_reference_data');
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && (k.startsWith('gs_kml_') || k.startsWith('gs_boundaries_') || k.startsWith('gs_ref_'))) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach(k => localStorage.removeItem(k));
+  } catch {}
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.clear();
+    }
+  } catch {}
   localStorage.removeItem(STORAGE_KEY_USER);
   localStorage.removeItem(STORAGE_KEY_HASH);
   localStorage.removeItem(STORAGE_KEY_FIRSTNAME);
   localStorage.removeItem(STORAGE_KEY_USERID);
+  localStorage.removeItem(STORAGE_KEY_USER_PK);
   localStorage.removeItem(STORAGE_KEY_ROLEID);
+  localStorage.removeItem(STORAGE_KEY_ROLEDESC);
   localStorage.removeItem(STORAGE_KEY_TIMESTAMP);
   localStorage.removeItem(STORAGE_KEY_API_BASE);
 }
