@@ -34,8 +34,6 @@ const GOOGLE_MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
 
 interface HoleViewScreenProps {
   tasks: HomeTaskUi[];
-  userRole?: string;
-  isOperator?: boolean;
   completingTaskId?: string | null;
   onMarkTaskDone?: (task: HomeTaskUi) => void;
   initialHoleId?: number;

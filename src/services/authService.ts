@@ -5,6 +5,7 @@ const STORAGE_KEY_USER = 'gs_auth_user';
 const STORAGE_KEY_HASH = 'gs_auth_hash';
 const STORAGE_KEY_FIRSTNAME = 'gs_auth_firstname';
 const STORAGE_KEY_USERID = 'gs_auth_userid';
+const STORAGE_KEY_USER_PK = 'gs_auth_userpk';
 const STORAGE_KEY_ROLEID = 'gs_auth_roleid';
 const STORAGE_KEY_ROLEDESC = 'gs_auth_roledesc';
 const STORAGE_KEY_TIMESTAMP = 'gs_auth_timestamp';
@@ -47,6 +48,11 @@ export async function loginUser(username: string, password: string): Promise<Use
           ? rawRoleDescription.trim()
           : undefined;
       const apiBaseUrl = data.apiBaseUrl;
+      // Numeric user id (e.g. 26) returned by /api/auth/login — the Task API's taskLogs[].userId
+      const userPrimaryKey =
+        data.userPrimaryKey !== undefined && data.userPrimaryKey !== null && Number.isFinite(Number(data.userPrimaryKey))
+          ? Number(data.userPrimaryKey)
+          : undefined;
 
       if (!rawUserId || !hashedPassword) {
         throw new Error('Authentication response failed: missing required credentials.');
@@ -59,6 +65,11 @@ export async function loginUser(username: string, password: string): Promise<Use
       localStorage.setItem(STORAGE_KEY_HASH, hashedPassword);
       localStorage.setItem(STORAGE_KEY_FIRSTNAME, firstName);
       localStorage.setItem(STORAGE_KEY_USERID, numericUserId);
+      if (userPrimaryKey !== undefined) {
+        localStorage.setItem(STORAGE_KEY_USER_PK, String(userPrimaryKey));
+      } else {
+        localStorage.removeItem(STORAGE_KEY_USER_PK);
+      }
       if (roleId !== undefined && roleId !== null) {
         localStorage.setItem(STORAGE_KEY_ROLEID, String(roleId));
       } else {
@@ -81,6 +92,7 @@ export async function loginUser(username: string, password: string): Promise<Use
         passwordHash: hashedPassword,
         firstName,
         userId: numericUserId,
+        userPrimaryKey,
         roleId,
         roleDescription,
         role: roleDescription,
@@ -108,6 +120,8 @@ export function getStoredSession(): UserSession | null {
   const passwordHash = localStorage.getItem(STORAGE_KEY_HASH);
   const firstName = localStorage.getItem(STORAGE_KEY_FIRSTNAME) || '';
   const userId = localStorage.getItem(STORAGE_KEY_USERID) || '';
+  const userPkStr = localStorage.getItem(STORAGE_KEY_USER_PK);
+  const userPrimaryKey = userPkStr && Number.isFinite(Number(userPkStr)) ? Number(userPkStr) : undefined;
   const roleIdStr = localStorage.getItem(STORAGE_KEY_ROLEID);
   const roleDescription = localStorage.getItem(STORAGE_KEY_ROLEDESC) || undefined;
   const timestampStr = localStorage.getItem(STORAGE_KEY_TIMESTAMP);
@@ -141,6 +155,7 @@ export function getStoredSession(): UserSession | null {
       passwordHash,
       firstName,
       userId,
+      userPrimaryKey,
       roleId: roleIdStr ? parseInt(roleIdStr, 10) : undefined,
       roleDescription,
       role: roleDescription,
@@ -162,6 +177,7 @@ export function clearSession(): void {
   localStorage.removeItem(STORAGE_KEY_HASH);
   localStorage.removeItem(STORAGE_KEY_FIRSTNAME);
   localStorage.removeItem(STORAGE_KEY_USERID);
+  localStorage.removeItem(STORAGE_KEY_USER_PK);
   localStorage.removeItem(STORAGE_KEY_ROLEID);
   localStorage.removeItem(STORAGE_KEY_ROLEDESC);
   localStorage.removeItem(STORAGE_KEY_TIMESTAMP);

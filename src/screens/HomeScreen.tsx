@@ -24,7 +24,8 @@ import {
   X,
   List,
   Calendar,
-  ClipboardList
+  ClipboardList,
+  UserCheck
 } from 'lucide-react';
 import { TopHeader } from '../components/TopHeader';
 import { AndroidDatePickerDialog } from '../components/AndroidDatePickerDialog';
@@ -33,7 +34,7 @@ import type { NotificationItem } from '../services/apiService';
 import { logSafeError } from '../utils/logger';
 import { getSectionDisplayName } from '../utils/sections';
 import { isDueDatePassed, isFutureDate } from '../utils/taskDates';
-import { isOperatorRole } from '../utils/rbac';
+import { isTaskAssignedToUser } from '../utils/rbac';
 
 const FILTER_OPTIONS: FilterOption[] = [
   { id: 'ALL', displayName: 'All Issues', categoryDescription: 'All Issues' },
@@ -47,9 +48,8 @@ const FILTER_OPTIONS: FilterOption[] = [
 interface HomeScreenProps {
   tasks: HomeTaskUi[];
   userFirstName?: string;
-  userRole?: string;
-  roleId?: number;
-  isOperator?: boolean;
+  /** Logged-in user's numeric id; actions are enabled only on tasks assigned to this user. */
+  currentUserPrimaryKey?: number;
   isRefreshing?: boolean;
   completingTaskId?: string | null;
   selectedTaskId?: string | null;
@@ -64,9 +64,7 @@ interface HomeScreenProps {
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   tasks,
   userFirstName,
-  userRole,
-  roleId,
-  isOperator: isOperatorProp,
+  currentUserPrimaryKey,
   completingTaskId,
   selectedTaskId,
   onClearSelectedTaskId,
@@ -80,7 +78,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [sortMode, setSortMode] = useState<HomeSortMode>('All');
   const [filterHoleId, setFilterHoleId] = useState<number | null>(null);
   const [filterTaskId, setFilterTaskId] = useState<string | null>(null);
-  const isOperator = isOperatorProp !== undefined ? isOperatorProp : isOperatorRole(userRole, roleId);
+  const isOwnTask = (task: HomeTaskUi) => isTaskAssignedToUser(task, currentUserPrimaryKey);
+  // "My Task" filter: off by default (full task list); when on, only tasks assigned to the logged-in user
+  const [showMyTasksOnly, setShowMyTasksOnly] = useState<boolean>(false);
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
 
   const [selectedScheduledDate, setSelectedScheduledDate] = useState<string | null>(null);
@@ -105,7 +105,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   };
 
   const handleTaskDone = async (task: HomeTaskUi) => {
-    if (!isOperator) return;
+    if (!isOwnTask(task)) return;
     if ((sortMode === 'Date' && isFutureDate(selectedScheduledDate)) || isFutureDate(task.scheduledDate)) {
       return;
     }
@@ -250,6 +250,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     // 2. Issue Category Filter
     if (!matchesCategoryFilter(task, selectedFilter)) return false;
 
+    // 2b. My Task Filter (only tasks assigned to the logged-in user)
+    if (showMyTasksOnly && !isOwnTask(task)) return false;
+
     // 3. Filter Mode (All, Latest, Urgent, Oldest, Date)
     if (sortMode === 'All') return true;
     if (sortMode === 'Latest') return !isDueDatePassed(task.expectedCompletionDate);
@@ -286,6 +289,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     if (task.isCompleted) return false;
     if (filterHoleId !== null && task.holeId !== filterHoleId) return false;
     if (!matchesCategoryFilter(task, selectedFilter)) return false;
+    if (showMyTasksOnly && !isOwnTask(task)) return false;
     if (sortMode === 'All') return true;
     if (sortMode === 'Latest') return !isDueDatePassed(task.expectedCompletionDate);
     if (sortMode === 'Urgent') return task.isUrgent === true;
@@ -298,6 +302,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     if (!task.isCompleted) return false;
     if (filterHoleId !== null && task.holeId !== filterHoleId) return false;
     if (!matchesCategoryFilter(task, selectedFilter)) return false;
+    if (showMyTasksOnly && !isOwnTask(task)) return false;
     if (sortMode === 'All') return true;
     if (sortMode === 'Latest') return !isDueDatePassed(task.expectedCompletionDate);
     if (sortMode === 'Urgent') return task.isUrgent === true;
@@ -411,6 +416,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               <List size={14} /> All
             </button>
             <button
+              className={`sort-chip ${showMyTasksOnly ? 'selected' : ''}`}
+              onClick={() => setShowMyTasksOnly(prev => !prev)}
+            >
+              <UserCheck size={14} /> My Task
+            </button>
+            <button
               className={`sort-chip ${sortMode === 'Latest' ? 'selected' : ''}`}
               onClick={() => {
                 setSortMode('Latest');
@@ -501,7 +512,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               const isFutureScheduledTask =
                 (sortMode === 'Date' && isFutureDate(selectedScheduledDate)) ||
                 isFutureDate(task.scheduledDate);
-              const isMarkDoneDisabled = !isOperator || isCompleting || isFutureScheduledTask;
+              const isAssignedToMe = isOwnTask(task);
+              const isMarkDoneDisabled = !isAssignedToMe || isCompleting || isFutureScheduledTask;
 
               return (
                 <div
@@ -599,7 +611,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                         {task.type === 'PEST' && (task.taskLogId || parseInt(task.id, 10)) && onRequestAddImages && (() => {
-                          const isAddImagesDisabled = !isOperator || sortMode === 'Date';
+                          const isAddImagesDisabled = !isAssignedToMe || sortMode === 'Date';
                           return (
                             <button
                               onClick={() => {
@@ -607,7 +619,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                                 onRequestAddImages(task.taskLogId || parseInt(task.id, 10));
                               }}
                               disabled={isAddImagesDisabled}
-                              title={!isOperator ? 'Only Operators can add images' : sortMode === 'Date' ? 'Photo upload is disabled in By Date view' : undefined}
+                              title={!isAssignedToMe ? 'You can only add images to tasks assigned to you' : sortMode === 'Date' ? 'Photo upload is disabled in By Date view' : undefined}
                               style={{
                                 display: 'flex',
                                 alignItems: 'center',
@@ -636,7 +648,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                               handleTaskDone(task);
                             }}
                             disabled={isMarkDoneDisabled}
-                            title={!isOperator ? 'Only Operators can mark tasks as done' : undefined}
+                            title={!isAssignedToMe ? 'You can only mark tasks assigned to you as done' : undefined}
                             style={{
                               display: 'flex',
                               alignItems: 'center',
@@ -645,15 +657,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                               padding: '10px',
                               borderRadius: 14,
                               border: '1px solid var(--gs-outline-soft)',
-                              backgroundColor: !isOperator ? '#F5F5F5' : '#FFFFFF',
+                              backgroundColor: !isAssignedToMe ? '#F5F5F5' : '#FFFFFF',
                               fontSize: 13,
                               fontWeight: 600,
-                              color: (!isOperator || isFutureScheduledTask) ? 'var(--gs-text-muted)' : 'var(--gs-done-green)',
+                              color: (!isAssignedToMe || isFutureScheduledTask) ? 'var(--gs-text-muted)' : 'var(--gs-done-green)',
                               opacity: isMarkDoneDisabled ? 0.5 : 1,
                               cursor: isMarkDoneDisabled ? 'not-allowed' : 'pointer'
                             }}
                           >
-                            <CheckCircle size={18} color={(!isOperator || isFutureScheduledTask) ? 'var(--gs-text-muted)' : 'var(--gs-done-green)'} />
+                            <CheckCircle size={18} color={(!isAssignedToMe || isFutureScheduledTask) ? 'var(--gs-text-muted)' : 'var(--gs-done-green)'} />
                             {isCompleting ? 'Saving…' : 'Mark as done'}
                           </button>
                         )}

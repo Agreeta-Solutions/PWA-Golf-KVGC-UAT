@@ -23,6 +23,8 @@ export interface LoginData {
   userId?: string;
   UserId?: string;
   isValid?: boolean;
+  /** Numeric user id (Users table primary key) — the value the Task API expects in taskLogs[].userId. */
+  userPrimaryKey?: number;
   messages?: string;
   roleId?: number;
   roleDescription?: string;
@@ -42,6 +44,8 @@ export interface UserSession {
   passwordHash: string;
   firstName?: string;
   userId?: string;
+  /** Numeric user id (e.g. 26) — NOT the mobile/login id. Sent as UserId when marking tasks done. */
+  userPrimaryKey?: number;
   roleId?: number;
   roleDescription?: string;
   role?: string;

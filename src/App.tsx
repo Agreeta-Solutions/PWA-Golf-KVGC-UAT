@@ -8,7 +8,7 @@ import {
   storeTaskCompletionNotification
 } from './services/apiService';
 import { logSafeError } from './utils/logger';
-import { isOperatorRole } from './utils/rbac';
+import { isTaskAssignedToUser } from './utils/rbac';
 import type { UserSession } from './types/auth';
 import type { HomeTaskUi } from './types/task';
 import type { NavTabRoute } from './components/BottomNav';
@@ -25,8 +25,6 @@ const AISummaryScreen = lazy(() => import('./screens/AISummaryScreen').then(m =>
 const TaskCameraScreen = lazy(() => import('./screens/TaskCameraScreen').then(m => ({ default: m.TaskCameraScreen })));
 
 export const App: React.FC = () => {
-  // Role check helper
-  // session.role is checked: isOperatorRole() returns true only for "Operator"
   const [session, setSession] = useState<UserSession | null>(null);
   const [isInitializing, setIsInitializing] = useState<boolean>(true);
   const [currentTab, setCurrentTab] = useState<NavTabRoute>('home');
@@ -38,8 +36,9 @@ export const App: React.FC = () => {
   const [activeCameraTaskLogId, setActiveCameraTaskLogId] = useState<number | null>(null);
   const [activeModalTaskLogId, setActiveModalTaskLogId] = useState<number | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const userRoleDescription = session?.roleDescription ?? session?.role;
-  const isUserOperator = isOperatorRole(userRoleDescription, session?.roleId);
+  // Logged-in user's numeric id (resolved at login). "Mark as done" / "Add images" are allowed
+  // for any role, but only on tasks assigned to this user.
+  const currentUserPrimaryKey = session?.userPrimaryKey;
 
   // Selected Hole/Section/Task state for HoleViewScreen navigation
   const [selectedHoleId, setSelectedHoleId] = useState<number>(1);
@@ -209,8 +208,8 @@ export const App: React.FC = () => {
   };
 
   const handleMarkTaskDone = async (task: HomeTaskUi) => {
-    if (!isUserOperator) {
-      showToast('Only Operators can mark tasks as done.');
+    if (!isTaskAssignedToUser(task, currentUserPrimaryKey)) {
+      showToast('You can only mark tasks assigned to you as done.');
       return;
     }
     setCompletingTaskId(task.id);
@@ -240,8 +239,9 @@ export const App: React.FC = () => {
   };
 
   const handleUploadImageFile = async (taskLogId: number, file: File) => {
-    if (!isUserOperator) {
-      showToast('Only Operators can upload images.');
+    const uploadTask = tasks.find(t => t.taskLogId === taskLogId);
+    if (!isTaskAssignedToUser(uploadTask, currentUserPrimaryKey)) {
+      showToast('You can only add images to tasks assigned to you.');
       return;
     }
     showToast('Uploading task image...');
@@ -312,9 +312,7 @@ export const App: React.FC = () => {
             <HomeScreen
               tasks={tasks}
               userFirstName={session.firstName}
-              userRole={userRoleDescription}
-              roleId={session.roleId}
-              isOperator={isUserOperator}
+              currentUserPrimaryKey={currentUserPrimaryKey}
               isRefreshing={isLoadingTasks}
               completingTaskId={completingTaskId}
               selectedTaskId={selectedTaskId}
@@ -322,8 +320,8 @@ export const App: React.FC = () => {
               onRefresh={loadTasks}
               onMarkTaskDone={handleMarkTaskDone}
               onRequestAddImages={(logId) => {
-                if (!isUserOperator) {
-                  showToast('Only Operators can add images.');
+                if (!isTaskAssignedToUser(tasks.find(t => t.taskLogId === logId), currentUserPrimaryKey)) {
+                  showToast('You can only add images to tasks assigned to you.');
                   return;
                 }
                 setActiveModalTaskLogId(logId);
@@ -346,8 +344,6 @@ export const App: React.FC = () => {
         <div style={{ display: currentTab === 'hole_view' ? 'block' : 'none', height: '100%' }}>
           <HoleViewScreen
             tasks={tasks}
-            userRole={userRoleDescription}
-            isOperator={isUserOperator}
             completingTaskId={completingTaskId}
             onMarkTaskDone={handleMarkTaskDone}
             initialHoleId={selectedHoleId}
