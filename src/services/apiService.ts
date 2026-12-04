@@ -293,6 +293,10 @@ export async function fetchTasks(
       childTaskCount: item.childTaskCount ?? 0,
       latestCompletedScheduleDate: item.latestCompletedScheduleDate ?? null,
       createdBy: item.createdBy || item.CreatedBy || item.created_by || item.senderUserId || item.sender_user_id || item.assignedBy || item.AssignedBy || undefined,
+      assignedUserMobileNumber:
+        latestLog?.userMobileNumber !== undefined && latestLog?.userMobileNumber !== null && String(latestLog.userMobileNumber).trim()
+          ? String(latestLog.userMobileNumber).trim()
+          : undefined,
       assignedTo: item.assignedTo || item.AssignedTo || item.assigned_to || item.receiverUserId || item.receiver_user_id || item.userId || undefined,
       senderUserId: item.createdBy || item.CreatedBy || item.created_by || item.senderUserId || item.sender_user_id || undefined,
       assignedUserId:
@@ -321,7 +325,14 @@ export async function completeTaskApi(task: HomeTaskUi): Promise<boolean> {
     throw new Error('Task completion error: invalid Task ID.');
   }
 
-  const userId = session.userPrimaryKey;
+  // TaskLogs[].UserId is the user's mobile number. Only the assignee can mark a task done,
+  // so the assignee's mobile is the logged-in user's; fall back to a mobile login id.
+  const loginId = (session.userId || '').trim();
+  const mobile = task.assignedUserMobileNumber || (/^\+?\d{6,15}$/.test(loginId) ? loginId : '');
+  const userId = mobile ? Number(mobile.replace(/\D/g, '')) : NaN;
+  if (!Number.isFinite(userId) || userId <= 0) {
+    throw new Error('Could not find your mobile number for this task. Please refresh and try again.');
+  }
   const taskId = parseInt(task.id, 10);
   const taskLogId = task.taskLogId ? (typeof task.taskLogId === 'number' ? task.taskLogId : parseInt(String(task.taskLogId), 10)) : taskId;
 

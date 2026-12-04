@@ -121,6 +121,8 @@ export interface HomeTaskUi {
   latestCompletedScheduleDate?: string | null;
   createdBy?: string;
   assignedTo?: string;
+  /** Mobile number of the assigned user (latest taskLogs[].userMobileNumber) — the Task API's UserId. */
+  assignedUserMobileNumber?: string;
   senderUserId?: string;
   /** Numeric user id the task is assigned to (latest taskLogs[].userId). */
   assignedUserId?: number;
